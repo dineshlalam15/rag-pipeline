@@ -7,13 +7,14 @@ from pathlib import Path
 from openpyxl import Workbook
 import pytest
 
-from app.ingestion.parser import (
-    UnsupportedDocumentError,
-    parse_document_bytes,
-    parse_uploaded_document,
-)
+from app.ingestion.parser import UnsupportedDocumentError, parse_document_bytes
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
-from app.ingestion.tabular_parser import parse_csv_bytes, parse_xlsx_bytes
+from app.ingestion.tabular_parser import (
+    UnsupportedTabularError,
+    parse_csv_bytes,
+    parse_tabular_bytes,
+    parse_xlsx_bytes,
+)
 
 
 def _make_sample_xlsx_bytes() -> bytes:
@@ -84,18 +85,18 @@ def test_parse_xlsx_bytes_handles_multiple_sheets_and_skips_blank_tabs() -> None
     assert owners.row_count == 1
 
 
-def test_parser_dispatch_separates_text_and_tabular_flows() -> None:
+def test_text_and_tabular_parsers_remain_strictly_separated() -> None:
     with pytest.raises(UnsupportedDocumentError, match="tabular"):
         parse_document_bytes("data.csv", b"a,b\n1,2\n")
+    with pytest.raises(UnsupportedDocumentError, match="tabular"):
+        parse_document_bytes("budget.xlsx", b"binary")
 
-    parsed_md = parse_uploaded_document("d1", "readme.md", b"# Spec\nDetails")
-    assert parsed_md.kind == "text"
-    assert "Details" in parsed_md.text
-    assert parsed_md.tables == []
+    with pytest.raises(UnsupportedTabularError, match="No tabular parser"):
+        parse_tabular_bytes("readme.md", b"# Spec\nDetails", document_id="d1")
 
-    parsed_csv = parse_uploaded_document("d2", "metrics.csv", b"col_a,col_b\n1,2\n")
-    assert parsed_csv.kind == "tabular"
-    assert len(parsed_csv.tables) == 1
+    tables = parse_tabular_bytes("metrics.csv", b"col_a,col_b\n1,2\n", document_id="d2")
+    assert len(tables) == 1
+    assert tables[0].row_count == 1
 
 
 def test_sqlite_store_saves_queries_readonly_and_cleans_up(tmp_path: Path) -> None:

@@ -12,7 +12,10 @@ from typing import Any
 from openpyxl import load_workbook
 
 from app.contracts.ingestion import ParsedTable
-from app.ingestion.parser import UnsupportedDocumentError
+
+
+class UnsupportedTabularError(ValueError):
+    """Raised when a non-tabular file extension is passed to the tabular parser."""
 
 _IDENT_RE = re.compile(r"[^a-z0-9_]+")
 _INT_RE = re.compile(r"^[+-]?\d+$")
@@ -275,4 +278,4 @@ def parse_tabular_bytes(
         return parse_csv_bytes(filename=filename, content=content, document_id=document_id)
     if ext == "xlsx":
         return parse_xlsx_bytes(filename=filename, content=content, document_id=document_id)
-    raise UnsupportedDocumentError(f"No tabular parser registered for '.{ext}' files.")
+    raise UnsupportedTabularError(f"No tabular parser registered for '.{ext}' files.")

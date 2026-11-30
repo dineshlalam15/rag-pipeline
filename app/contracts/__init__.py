@@ -9,7 +9,7 @@ from app.contracts.api import (
     UploadResponse,
 )
 from app.contracts.evaluation import EvaluationReport
-from app.contracts.ingestion import IngestedFileResult, ParsedDocument, ParsedTable, TextChunk
+from app.contracts.ingestion import IngestedFileResult, ParsedTable, TextChunk
 from app.contracts.retrieval import QueryResult, RetrievedChunk
 
 __all__ = [
@@ -17,7 +17,6 @@ __all__ = [
     "Citation",
     "EvaluationReport",
     "IngestedFileResult",
-    "ParsedDocument",
     "ParsedTable",
     "QueryRequest",
     "QueryResponse",

@@ -8,7 +8,7 @@ class FileValidationError(ValueError):
     """Raised when an uploaded file fails size or extension checks."""
 
 
-TEXT_EXTENSIONS: frozenset[str] = frozenset({"pdf", "txt", "md", "docx"})
+TEXT_EXTENSIONS: frozenset[str] = frozenset({"pdf", "txt", "md", "docx", "xml"})
 TABULAR_EXTENSIONS: frozenset[str] = frozenset({"csv", "xlsx"})
 
 ALLOWED_MIME_BY_EXT: dict[str, set[str]] = {
@@ -17,6 +17,12 @@ ALLOWED_MIME_BY_EXT: dict[str, set[str]] = {
     "md": {"text/markdown", "text/plain", "application/octet-stream"},
     "docx": {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/octet-stream",
+    },
+    "xml": {
+        "application/xml",
+        "text/xml",
+        "text/plain",
         "application/octet-stream",
     },
     "csv": {

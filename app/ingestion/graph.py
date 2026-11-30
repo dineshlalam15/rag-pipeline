@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
+from langgraph.types import RetryPolicy, Send
 
 from app.contracts.ingestion import IngestedFileResult, TextChunk
 from app.ingestion.chunker import split_text_into_chunks
@@ -90,15 +90,14 @@ class IngestionWorkflow:
         self._graph = self._compile_graph()
 
     def _compile_graph(self) -> Any:
+        retry_policy = RetryPolicy(max_attempts=3)
         builder: StateGraph[BatchIngestionState] = StateGraph(BatchIngestionState)
-        builder.add_node("prepare_batch", self._prepare_batch)
-        builder.add_node("ingest_text_file", self._ingest_text_file)
-        builder.add_node("ingest_tabular_file", self._ingest_tabular_file)
+        builder.add_node("ingest_text_file", self._ingest_text_file, retry_policy=retry_policy)
+        builder.add_node("ingest_tabular_file", self._ingest_tabular_file, retry_policy=retry_policy)
         builder.add_node("finalize_batch", self._finalize_batch)
 
-        builder.add_edge(START, "prepare_batch")
         builder.add_conditional_edges(
-            "prepare_batch",
+            START,
             self._dispatch_files,
             ["ingest_text_file", "ingest_tabular_file", "finalize_batch"],
         )
@@ -106,10 +105,6 @@ class IngestionWorkflow:
         builder.add_edge("ingest_tabular_file", "finalize_batch")
         builder.add_edge("finalize_batch", END)
         return builder.compile()
-
-    @staticmethod
-    def _prepare_batch(state: BatchIngestionState) -> dict[str, Any]:
-        return {}
 
     @staticmethod
     def _dispatch_files(state: BatchIngestionState) -> list[Send] | list[str]:

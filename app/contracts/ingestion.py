@@ -26,16 +26,6 @@ class ParsedTable(BaseModel):
     row_count: int = 0
 
 
-class ParsedDocument(BaseModel):
-    """Unified output emitted by text vs. tabular document parsers."""
-
-    document_id: str
-    filename: str
-    kind: Literal["text", "tabular"]
-    text: str = ""
-    tables: list[ParsedTable] = Field(default_factory=list)
-
-
 class IngestedFileResult(BaseModel):
     """Outcome summary produced by an ingestion graph branch for a single file."""
 

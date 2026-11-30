@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
     max_upload_size_mb: int = Field(default=25, ge=1)
-    allowed_extensions: str = "pdf,txt,md,docx,csv,xlsx"
+    allowed_extensions: str = "pdf,txt,md,docx,csv,xlsx,xml"
 
     # Local Storage & Logging
     local_storage_dir: str = "./data/uploads"

@@ -8,7 +8,7 @@ import sqlite3
 from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
+from langgraph.types import Command, RetryPolicy, Send
 
 from app.cache.redis_cache import RedisCacheLayer
 from app.contracts.retrieval import QueryResult, RetrievedChunk
@@ -181,67 +181,48 @@ class QueryWorkflow:
         self._graph = self._build_query_graph()
 
     def _build_semantic_subgraph(self) -> Any:
+        retry_policy = RetryPolicy(max_attempts=3)
         builder: StateGraph[SemanticState] = StateGraph(
             SemanticState,
             input_schema=SemanticInput,
             output_schema=SemanticOutput,
         )
-        builder.add_node("multi_query", self._node_multi_query)
-        builder.add_node("hybrid_search", self._node_hybrid_search)
+        builder.add_node("multi_query", self._node_multi_query, retry_policy=retry_policy)
+        builder.add_node("hybrid_search", self._node_hybrid_search, retry_policy=retry_policy)
         builder.add_node("merge_and_rerank", self._node_merge_and_rerank)
 
         builder.add_edge(START, "multi_query")
-        builder.add_conditional_edges(
-            "multi_query",
-            self._fanout_queries,
-            ["hybrid_search", "merge_and_rerank"],
-        )
         builder.add_edge("hybrid_search", "merge_and_rerank")
         builder.add_edge("merge_and_rerank", END)
         return builder.compile()
 
     def _build_sql_subgraph(self) -> Any:
+        retry_policy = RetryPolicy(max_attempts=3)
         builder: StateGraph[SQLState] = StateGraph(
             SQLState,
             input_schema=SQLInput,
             output_schema=SQLOutput,
         )
-        builder.add_node("generate_sql", self._node_generate_sql)
+        builder.add_node("generate_sql", self._node_generate_sql, retry_policy=retry_policy)
         builder.add_node("execute_sql", self._node_execute_sql)
-        builder.add_node("fix_sql", self._node_fix_sql)
-        builder.add_node("record_sql_failure", self._node_record_sql_failure)
+        builder.add_node("fix_sql", self._node_fix_sql, retry_policy=retry_policy)
 
         builder.add_edge(START, "generate_sql")
         builder.add_edge("generate_sql", "execute_sql")
-        builder.add_conditional_edges(
-            "execute_sql",
-            self._route_after_sql_execute,
-            {"fix_sql": "fix_sql", "record_sql_failure": "record_sql_failure", "done": END},
-        )
         builder.add_edge("fix_sql", "execute_sql")
-        builder.add_edge("record_sql_failure", END)
         return builder.compile()
 
     def _build_query_graph(self) -> Any:
+        retry_policy = RetryPolicy(max_attempts=3)
         builder: StateGraph[QueryWorkflowState] = StateGraph(QueryWorkflowState)
         builder.add_node("check_query_cache", self._node_check_query_cache)
-        builder.add_node("route_query", self._node_route_query)
+        builder.add_node("route_query", self._node_route_query, retry_policy=retry_policy)
         builder.add_node("semantic_rag", self._semantic_graph)
         builder.add_node("tabular_sql", self._sql_graph)
-        builder.add_node("synthesize_answer", self._node_synthesize_answer)
-        builder.add_node("judge_and_cache", self._node_judge_and_cache)
+        builder.add_node("synthesize_answer", self._node_synthesize_answer, retry_policy=retry_policy)
+        builder.add_node("judge_and_cache", self._node_judge_and_cache, retry_policy=retry_policy)
 
         builder.add_edge(START, "check_query_cache")
-        builder.add_conditional_edges(
-            "check_query_cache",
-            self._route_after_cache,
-            {"hit": END, "miss": "route_query"},
-        )
-        builder.add_conditional_edges(
-            "route_query",
-            self._dispatch_retrieval_branches,
-            ["semantic_rag", "tabular_sql"],
-        )
         builder.add_edge("semantic_rag", "synthesize_answer")
         builder.add_edge("tabular_sql", "synthesize_answer")
         builder.add_edge("synthesize_answer", "judge_and_cache")
@@ -250,27 +231,29 @@ class QueryWorkflow:
 
     # --- Top-level nodes ---
 
-    def _node_check_query_cache(self, state: QueryWorkflowState) -> dict[str, Any]:
+    def _node_check_query_cache(
+        self,
+        state: QueryWorkflowState,
+    ) -> Command[Literal["route_query", "__end__"]]:
         if state["bypass_cache"]:
-            return {"cache_hit": False}
+            return Command(update={"cache_hit": False}, goto="route_query")
         cached = self.cache.get_query_response(query=state["query"], namespace=state["namespace"])
         if cached is None:
-            return {"cache_hit": False}
-        return {
-            "cache_hit": True,
-            "final_result": QueryResult(**cached, cache_hit=True),
-        }
+            return Command(update={"cache_hit": False}, goto="route_query")
+        return Command(
+            update={"cache_hit": True, "final_result": QueryResult(**cached, cache_hit=True)},
+            goto=END,
+        )
 
-    @staticmethod
-    def _route_after_cache(state: QueryWorkflowState) -> str:
-        return "hit" if state.get("cache_hit") else "miss"
-
-    def _node_route_query(self, state: QueryWorkflowState) -> dict[str, Any]:
-        if self.sqlite_store is None:
-            return {"route_used": "semantic", "schema_summary": ""}
-        tables = self.sqlite_store.list_tables(state["namespace"])
-        if not tables:
-            return {"route_used": "semantic", "schema_summary": ""}
+    def _node_route_query(
+        self,
+        state: QueryWorkflowState,
+    ) -> Command[Literal["semantic_rag", "tabular_sql"]]:
+        if self.sqlite_store is None or not self.sqlite_store.list_tables(state["namespace"]):
+            return Command(
+                update={"route_used": "semantic", "schema_summary": ""},
+                goto="semantic_rag",
+            )
 
         schema_summary = self.sqlite_store.describe_schema(state["namespace"], sample_rows=2)
         user_prompt = (
@@ -286,29 +269,34 @@ class QueryWorkflow:
         except Exception as exc:
             logger.warning("Query router fallback to hybrid: %s", exc)
             route = "hybrid"
-        return {"route_used": route, "schema_summary": schema_summary}
 
-    @staticmethod
-    def _dispatch_retrieval_branches(state: QueryWorkflowState) -> list[str]:
-        route = state.get("route_used", "semantic")
+        goto: Any
         if route == "tabular":
-            return ["tabular_sql"]
-        if route == "hybrid":
-            return ["semantic_rag", "tabular_sql"]
-        return ["semantic_rag"]
+            goto = "tabular_sql"
+        elif route == "hybrid":
+            goto = ["semantic_rag", "tabular_sql"]
+        else:
+            goto = "semantic_rag"
+
+        return Command(
+            update={"route_used": route, "schema_summary": schema_summary},
+            goto=goto,
+        )
 
     # --- Semantic RAG subgraph nodes ---
 
-    def _node_multi_query(self, state: SemanticState) -> dict[str, Any]:
+    def _node_multi_query(
+        self,
+        state: SemanticState,
+    ) -> Command[Literal["hybrid_search", "merge_and_rerank"]]:
         queries = self.multi_query.generate_queries(state["query"])
-        return {"queries_used": queries, "candidate_chunks": []}
-
-    @staticmethod
-    def _fanout_queries(state: SemanticState) -> list[Send] | list[str]:
-        queries = state.get("queries_used", [])
         if not queries:
-            return ["merge_and_rerank"]
-        return [
+            return Command(
+                update={"queries_used": [], "candidate_chunks": []},
+                goto="merge_and_rerank",
+            )
+
+        sends = [
             Send(
                 "hybrid_search",
                 {
@@ -319,6 +307,10 @@ class QueryWorkflow:
             )
             for q in queries
         ]
+        return Command(
+            update={"queries_used": queries, "candidate_chunks": []},
+            goto=sends,  # type: ignore[arg-type]
+        )
 
     def _node_hybrid_search(self, state: HybridSearchTask) -> dict[str, list[RetrievedChunk]]:
         expanded_query = state["expanded_query"]
@@ -366,36 +358,51 @@ class QueryWorkflow:
             "sql_outputs": [],
         }
 
-    def _node_execute_sql(self, state: SQLState) -> dict[str, Any]:
+    def _node_execute_sql(
+        self,
+        state: SQLState,
+    ) -> Command[Literal["fix_sql", "__end__"]]:
         assert self.sqlite_store is not None
         attempts = state.get("sql_attempts", 0) + 1
         sql = state.get("current_sql", "")
         try:
             rows = self.sqlite_store.query_readonly(state["namespace"], sql)
-            return {
-                "sql_attempts": attempts,
-                "sql_error": None,
-                "sql_outputs": [
-                    {
-                        "sql": sql,
-                        "rows": rows[: self.max_sql_rows],
-                        "total_rows": len(rows),
-                    }
-                ],
-            }
+            return Command(
+                update={
+                    "sql_attempts": attempts,
+                    "sql_error": None,
+                    "sql_outputs": [
+                        {
+                            "sql": sql,
+                            "rows": rows[: self.max_sql_rows],
+                            "total_rows": len(rows),
+                        }
+                    ],
+                },
+                goto=END,
+            )
         except (sqlite3.Error, ValueError, FileNotFoundError) as exc:
             logger.warning("SQLite query attempt %d failed: %s", attempts, exc)
-            return {
-                "sql_attempts": attempts,
-                "sql_error": str(exc),
-            }
-
-    def _route_after_sql_execute(self, state: SQLState) -> str:
-        if state.get("sql_error") is None:
-            return "done"
-        if state.get("sql_attempts", 0) <= self.max_sql_retries:
-            return "fix_sql"
-        return "record_sql_failure"
+            if attempts <= self.max_sql_retries:
+                return Command(
+                    update={"sql_attempts": attempts, "sql_error": str(exc)},
+                    goto="fix_sql",
+                )
+            return Command(
+                update={
+                    "sql_attempts": attempts,
+                    "sql_error": str(exc),
+                    "sql_outputs": [
+                        {
+                            "sql": sql,
+                            "rows": [],
+                            "total_rows": 0,
+                            "error": str(exc),
+                        }
+                    ],
+                },
+                goto=END,
+            )
 
     def _node_fix_sql(self, state: SQLState) -> dict[str, Any]:
         user_prompt = (
@@ -416,19 +423,6 @@ class QueryWorkflow:
             "current_sql": repaired_sql,
             "sql_error": None,
             "sql_queries": history,
-        }
-
-    @staticmethod
-    def _node_record_sql_failure(state: SQLState) -> dict[str, Any]:
-        return {
-            "sql_outputs": [
-                {
-                    "sql": state.get("current_sql", ""),
-                    "rows": [],
-                    "total_rows": 0,
-                    "error": state.get("sql_error") or "SQL execution failed",
-                }
-            ]
         }
 
     # --- Synthesis and Judge cache gate ---
