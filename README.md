@@ -122,11 +122,12 @@ cp .env.example .env
 
 ### Upload Security Guardrails (`app/ingestion/guardrails.py`)
 
-Before any file is persisted to disk or parsed, `UploadGuardrails.inspect_upload()` blocks:
-- **Spoofed executables & binaries:** `MZ`, `ELF`, Mach-O, `#!` scripts, null bytes in text/CSV/XML, and XML `DOCTYPE`/`ENTITY` (XXE).
-- **Password-protected / encrypted files:** Encrypted PDFs (`/Encrypt` / `is_encrypted`), OLE2 encrypted Office files, and encrypted ZIP archives.
-- **Malware, macros & exploits:** Optional ClamAV scanning (`clamdscan`/`clamscan`; set `REQUIRE_CLAMAV=true` to require), Office VBA macros/ActiveX (`vbaProject.bin`, `activeX/`), ZIP bombs (entry count, uncompressed size, compression ratio), PDF `/JavaScript`/`/OpenAction`/`/Launch`/`/EmbeddedFile`, and CSV DDE formula injection (`=cmd|`, `=HYPERLINK(...)`).
-- **Illegal text & NSFW/nudity images:** Offline illegal-pattern checks plus OpenAI `omni-moderation-latest` scanning across extracted text and embedded PDF/DOCX/XLSX images (`MODERATION_FAIL_CLOSED=true` enforces strict rejection when offline or missing an API key).
+Every upload passes through a four-layer inspection gate (`UploadGuardrails.inspect_upload()`) **before** any file is written to `./data/uploads`, loaded into SQLite, or embedded into Pinecone (returns `400 Bad Request` on violation; never runs during `/query`):
+
+1. **Layer 1 — Binary & Signature Checks (100% local):** Blocks spoofed executables (`MZ`, `ELF`, Mach-O, `#!` scripts), null bytes in text/CSV/XML, XML `DOCTYPE`/`ENTITY` (XXE), and verifies expected magic bytes (`%PDF-`, `PK\x03\x04`).
+2. **Layer 2 — Malware Scan (100% local):** Automatically runs ClamAV (`clamdscan`/`clamscan`) if installed on the host (`REQUIRE_CLAMAV=true` fails closed when absent).
+3. **Layer 3 — Encryption, Macros & Exploits (100% local):** Blocks password-protected PDFs (`/Encrypt` / `is_encrypted`), encrypted OLE2/ZIP Office files, VBA macros/ActiveX (`vbaProject.bin`, `activeX/`), ZIP bombs (entry, size, and ratio limits), active PDF actions (`/JavaScript`, `/OpenAction`, `/Launch`, `/EmbeddedFile`), and CSV DDE formula injection (`=cmd|`, `=HYPERLINK(...)`).
+4. **Layer 4 — Content & Visual Safety Moderation:** Runs offline illegal-term pattern matching first, then calls OpenAI's dedicated **`omni-moderation-latest`** classifier (`client.moderations.create` — free, non-chat endpoint) across extracted text (up to 24k chars) and embedded PDF/DOCX/XLSX images (`MAX_IMAGES_PER_DOCUMENT=20`) to catch illegal text and NSFW/nudity photos. Toggleable via `ENABLE_CONTENT_MODERATION` and `MODERATION_FAIL_CLOSED`.
 
 ### 3. Run the FastAPI Server
 
