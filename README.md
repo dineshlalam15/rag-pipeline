@@ -63,6 +63,7 @@ rag-pipeline/
 │   ├── config.py                      # Typed Pydantic settings (.env)
 │   ├── container.py                   # ServiceContainer wiring cache, stores, guardrails, workflows, judge
 │   ├── logging_utils.py               # Structured JSON stdout & rotating file logger
+│   ├── prompts.py                     # INI prompt loader & template formatter (prompts.ini)
 │   ├── contracts/                     # Centralized Pydantic schemas (api, ingestion, retrieval, eval)
 │   ├── api/
 │   │   ├── routes_upload.py           # POST /api/v1/upload (sync or background mixed-file batch)
@@ -93,6 +94,7 @@ rag-pipeline/
 │   └── evaluation/
 │       └── judge.py                   # LLM-as-a-Judge (Faithfulness & Relevancy)
 ├── tests/                             # Pytest suite (validation, parsers, SQLite, graphs, API)
+├── prompts.ini                        # Centralized LLM system & user prompts
 ├── .env.example
 ├── requirements.txt
 └── pyproject.toml
@@ -118,6 +120,7 @@ cp .env.example .env
 # Use REDIS_URL=memory:// (no local Redis server required) or redis://localhost:6379/0
 # RERANKER_PROVIDER=sentence-transformers (default model: cross-encoder/ms-marco-MiniLM-L-6-v2)
 # ENABLE_UPLOAD_GUARDRAILS=true & ENABLE_CONTENT_MODERATION=true (omni-moderation-latest for text + embedded images)
+# PROMPTS_FILE=prompts.ini (override to point to a custom INI prompt file)
 ```
 
 ### Upload Security Guardrails (`app/ingestion/guardrails.py`)

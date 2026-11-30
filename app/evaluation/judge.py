@@ -5,6 +5,7 @@ import logging
 
 from app.contracts.evaluation import EvaluationReport
 from app.generation.llm_client import LLMClient
+from app.prompts import format_prompt, get_prompt
 
 logger = logging.getLogger("rag_pipeline.evaluation")
 
@@ -26,15 +27,13 @@ class LLMAsAJudge:
     def evaluate(self, query: str, contexts: list[str], answer: str) -> EvaluationReport:
         """Score Faithfulness and Answer Relevancy between 0.0 and 1.0."""
         joined_context = "\n---\n".join(contexts) if contexts else "(no context)"
-        system_prompt = (
-            "You are a strict RAG evaluator implementing RAGAS Faithfulness and Answer Relevancy. "
-            "Return ONLY valid JSON with keys: "
-            '{"faithfulness": <float 0..1>, "answer_relevancy": <float 0..1>, "rationale": "<short note>"}.'
-        )
-        user_prompt = (
-            f"Question:\n{query}\n\n"
-            f"Retrieved Contexts:\n{joined_context}\n\n"
-            f"Generated Answer:\n{answer}"
+        system_prompt = get_prompt("judge", "system_prompt")
+        user_prompt = format_prompt(
+            "judge",
+            "user_prompt",
+            query=query,
+            contexts=joined_context,
+            answer=answer,
         )
 
         try:

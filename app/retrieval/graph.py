@@ -18,6 +18,7 @@ from app.generation.llm_client import LLMClient
 from app.generation.prompt_assembler import PromptAssembler
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
+from app.prompts import format_prompt, get_prompt
 from app.retrieval.multi_query import MultiQueryRetriever
 from app.retrieval.reranker import CrossEncoderReranker
 from app.retrieval.vector_store import PineconeHybridStore, build_pinecone_filter
@@ -26,29 +27,6 @@ logger = logging.getLogger("rag_pipeline.query_graph")
 
 _VALID_ROUTES = {"semantic", "tabular", "hybrid"}
 _SQL_FENCE_RE = re.compile(r"^```(?:sql)?\s*|\s*```$", re.IGNORECASE)
-
-_ROUTER_SYSTEM_PROMPT = (
-    "Classify the query route for a hybrid RAG system that has both vector document chunks "
-    "and SQLite tables loaded from CSV/Excel files. Return ONLY valid JSON with a single key: "
-    '{"route": "semantic" | "tabular" | "hybrid"}. '
-    'Choose "tabular" when the question can be answered solely by querying, aggregating, '
-    'filtering, or inspecting rows in the listed SQLite tables. '
-    'Choose "semantic" when the question is solely about prose/PDF/DOCX/MD documents. '
-    'Choose "hybrid" when answering requires combining document context with SQLite table data.'
-)
-
-_SQL_GEN_SYSTEM_PROMPT = (
-    "You generate read-only SQLite SELECT queries. Given the SQLite table schemas and sample rows, "
-    "write a single valid SQLite SELECT (or WITH ... SELECT) statement to answer the user's question. "
-    "Use exact double-quoted table and column names from the schema. "
-    "Return ONLY the raw SQL query with no markdown fences or explanation."
-)
-
-_SQL_FIX_SYSTEM_PROMPT = (
-    "You repair failed read-only SQLite SELECT queries. Given the schema, the failed SQL query, "
-    "and the SQLite error message, write a corrected single valid SQLite SELECT (or WITH ... SELECT) "
-    "statement using exact double-quoted identifiers. Return ONLY the raw SQL query."
-)
 
 
 def _extract_sql(raw: str) -> str:
@@ -281,13 +259,15 @@ class QueryWorkflow:
             source=source,
             document_id=document_id,
         )
-        user_prompt = (
-            f"Available SQLite Tables:\n{schema_summary}\n\n"
-            f"User Question:\n{state['query']}"
+        user_prompt = format_prompt(
+            "query_router",
+            "user_prompt",
+            schema_summary=schema_summary,
+            query=state["query"],
         )
         try:
             raw = self.llm_client.generate(
-                system_prompt=_ROUTER_SYSTEM_PROMPT,
+                system_prompt=get_prompt("query_router", "system_prompt"),
                 user_prompt=user_prompt,
             )
             route = _parse_route(raw)
@@ -373,12 +353,14 @@ class QueryWorkflow:
     # --- SQLite Text-to-SQL subgraph nodes ---
 
     def _node_generate_sql(self, state: SQLState) -> dict[str, Any]:
-        user_prompt = (
-            f"SQLite Schema:\n{state['schema_summary']}\n\n"
-            f"User Question:\n{state['query']}"
+        user_prompt = format_prompt(
+            "sql_generate",
+            "user_prompt",
+            schema_summary=state["schema_summary"],
+            query=state["query"],
         )
         raw = self.llm_client.generate(
-            system_prompt=_SQL_GEN_SYSTEM_PROMPT,
+            system_prompt=get_prompt("sql_generate", "system_prompt"),
             user_prompt=user_prompt,
         )
         sql = _extract_sql(raw)
@@ -437,14 +419,16 @@ class QueryWorkflow:
             )
 
     def _node_fix_sql(self, state: SQLState) -> dict[str, Any]:
-        user_prompt = (
-            f"SQLite Schema:\n{state['schema_summary']}\n\n"
-            f"User Question:\n{state['query']}\n\n"
-            f"Failed SQL:\n{state['current_sql']}\n\n"
-            f"SQLite Error:\n{state['sql_error']}"
+        user_prompt = format_prompt(
+            "sql_fix",
+            "user_prompt",
+            schema_summary=state["schema_summary"],
+            query=state["query"],
+            failed_sql=state["current_sql"],
+            sql_error=state["sql_error"],
         )
         raw = self.llm_client.generate(
-            system_prompt=_SQL_FIX_SYSTEM_PROMPT,
+            system_prompt=get_prompt("sql_fix", "system_prompt"),
             user_prompt=user_prompt,
         )
         repaired_sql = _extract_sql(raw)

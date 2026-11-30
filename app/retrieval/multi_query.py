@@ -3,6 +3,7 @@
 import logging
 
 from app.generation.llm_client import LLMClient
+from app.prompts import format_prompt
 
 logger = logging.getLogger("rag_pipeline.multi_query")
 
@@ -21,11 +22,7 @@ class MultiQueryRetriever:
             return [base] if base else []
 
         needed = self.num_queries - 1
-        system_prompt = (
-            "You rewrite search queries for a RAG system. "
-            f"Generate {needed} concise alternative search queries that capture different "
-            "phrasings or keywords of the user's question. Output one query per line with no numbering."
-        )
+        system_prompt = format_prompt("multi_query", "system_prompt", needed=needed)
         try:
             raw = self.llm_client.generate(system_prompt=system_prompt, user_prompt=base)
             candidates = [

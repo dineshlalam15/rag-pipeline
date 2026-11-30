@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # Local Storage & Logging
     local_storage_dir: str = "./data/uploads"
     sqlite_storage_dir: str = "./data/sqlite"
+    prompts_file: str = "prompts.ini"
     enable_file_logs: bool = False
     log_file_path: str = "./logs/rag_pipeline.log"
 

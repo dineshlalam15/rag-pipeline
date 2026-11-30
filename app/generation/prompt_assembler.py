@@ -4,13 +4,7 @@ import json
 from typing import Any
 
 from app.contracts.retrieval import RetrievedChunk
-
-DEFAULT_SYSTEM_PROMPT = (
-    "You are a grounded RAG assistant. Answer the user's question using ONLY the provided "
-    "context snippets and SQLite query results. Cite document snippets inline using [1], [2], etc., "
-    "and cite SQL outputs using [SQL-1], [SQL-2], etc. "
-    "If the provided evidence does not contain the answer, clearly state that you do not have enough information."
-)
+from app.prompts import format_prompt, get_prompt
 
 
 class PromptAssembler:
@@ -18,10 +12,14 @@ class PromptAssembler:
 
     def __init__(
         self,
-        system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+        system_prompt: str | None = None,
         max_context_chars: int = 12000,
     ) -> None:
-        self.system_prompt = system_prompt
+        self.system_prompt = (
+            system_prompt
+            if system_prompt is not None
+            else get_prompt("rag_answer", "system_prompt")
+        )
         self.max_context_chars = max_context_chars
 
     @staticmethod
@@ -65,9 +63,10 @@ class PromptAssembler:
             used_chars += len(block)
 
         context_section = "\n\n".join(blocks) if blocks else "No relevant context retrieved."
-        user_prompt = (
-            f"Context:\n{context_section}\n\n"
-            f"Question:\n{query.strip()}\n\n"
-            "Answer with inline citations like [1] or [SQL-1]:"
+        user_prompt = format_prompt(
+            "rag_answer",
+            "user_prompt",
+            context=context_section,
+            question=query.strip(),
         )
         return self.system_prompt, user_prompt
