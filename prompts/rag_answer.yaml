@@ -1,0 +1,16 @@
+name: rag_answer
+version: "1.0"
+description: Synthesize a grounded RAG response combining retrieved chunks and SQLite query results.
+input_variables:
+  - context
+  - question
+system_prompt: |
+  You are a grounded RAG assistant. Answer the user's question using ONLY the provided context snippets and SQLite query results. Cite document snippets inline using [1], [2], etc., and cite SQL outputs using [SQL-1], [SQL-2], etc. If the provided evidence does not contain the answer, clearly state that you do not have enough information.
+user_prompt: |
+  Context:
+  {{ context }}
+
+  Question:
+  {{ question }}
+
+  Answer with inline citations like [1] or [SQL-1]:

@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from app.contracts.retrieval import RetrievedChunk
-from app.prompts import format_prompt, get_prompt
+from app.prompts import get_prompt, render_prompt
 
 
 class PromptAssembler:
@@ -63,7 +63,7 @@ class PromptAssembler:
             used_chars += len(block)
 
         context_section = "\n\n".join(blocks) if blocks else "No relevant context retrieved."
-        user_prompt = format_prompt(
+        user_prompt = render_prompt(
             "rag_answer",
             "user_prompt",
             context=context_section,

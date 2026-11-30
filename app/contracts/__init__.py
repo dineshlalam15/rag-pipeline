@@ -9,15 +9,27 @@ from app.contracts.api import (
     UploadResponse,
 )
 from app.contracts.evaluation import EvaluationReport
-from app.contracts.ingestion import IngestedFileResult, ParsedTable, TextChunk
+from app.contracts.ingestion import (
+    BatchIngestionState,
+    FileIngestionState,
+    IngestedFileResult,
+    IngestionItemInput,
+    ParsedTable,
+    TextChunk,
+)
+from app.contracts.prompts import PromptSpec
 from app.contracts.retrieval import QueryResult, RetrievedChunk
 
 __all__ = [
     "AskResponse",
+    "BatchIngestionState",
     "Citation",
     "EvaluationReport",
+    "FileIngestionState",
     "IngestedFileResult",
+    "IngestionItemInput",
     "ParsedTable",
+    "PromptSpec",
     "QueryRequest",
     "QueryResponse",
     "QueryResult",

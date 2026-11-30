@@ -9,7 +9,7 @@ from typing import Any
 from openai import OpenAI
 
 from app.cache.redis_cache import RedisCacheLayer
-from app.config import get_settings
+from app.settings import get_settings
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SPARSE_DIM = 65536

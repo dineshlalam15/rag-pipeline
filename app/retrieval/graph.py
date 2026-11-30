@@ -18,7 +18,7 @@ from app.generation.llm_client import LLMClient
 from app.generation.prompt_assembler import PromptAssembler
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
-from app.prompts import format_prompt, get_prompt
+from app.prompts import get_prompt, render_prompt
 from app.retrieval.multi_query import MultiQueryRetriever
 from app.retrieval.reranker import CrossEncoderReranker
 from app.retrieval.vector_store import PineconeHybridStore, build_pinecone_filter
@@ -259,7 +259,7 @@ class QueryWorkflow:
             source=source,
             document_id=document_id,
         )
-        user_prompt = format_prompt(
+        user_prompt = render_prompt(
             "query_router",
             "user_prompt",
             schema_summary=schema_summary,
@@ -353,7 +353,7 @@ class QueryWorkflow:
     # --- SQLite Text-to-SQL subgraph nodes ---
 
     def _node_generate_sql(self, state: SQLState) -> dict[str, Any]:
-        user_prompt = format_prompt(
+        user_prompt = render_prompt(
             "sql_generate",
             "user_prompt",
             schema_summary=state["schema_summary"],
@@ -419,7 +419,7 @@ class QueryWorkflow:
             )
 
     def _node_fix_sql(self, state: SQLState) -> dict[str, Any]:
-        user_prompt = format_prompt(
+        user_prompt = render_prompt(
             "sql_fix",
             "user_prompt",
             schema_summary=state["schema_summary"],

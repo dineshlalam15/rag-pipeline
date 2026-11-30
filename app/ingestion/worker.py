@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from app.cache.redis_cache import RedisCacheLayer
-from app.config import get_settings
+from app.settings import get_settings
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.graph import IngestionWorkflow
 from app.ingestion.guardrails import UploadGuardrails
@@ -25,8 +25,8 @@ def ingest_local_document(
     storage: LocalDocumentStorage,
     embedder: TextEmbedder,
     vector_store: PineconeHybridStore,
-    chunk_size: int = 800,
-    chunk_overlap: int = 120,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
     sqlite_store: LocalSQLiteTableStore | None = None,
 ) -> int:
     """Ingest a single local file (text or tabular) via the LangGraph ingestion workflow."""

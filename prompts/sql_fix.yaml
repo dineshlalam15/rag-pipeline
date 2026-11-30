@@ -1,0 +1,22 @@
+name: sql_fix
+version: "1.0"
+description: Repair a failed read-only SQLite SELECT statement given the SQLite error message.
+input_variables:
+  - schema_summary
+  - query
+  - failed_sql
+  - sql_error
+system_prompt: |
+  You repair failed read-only SQLite SELECT queries. Given the schema, the failed SQL query, and the SQLite error message, write a corrected single valid SQLite SELECT (or WITH ... SELECT) statement using exact double-quoted identifiers. Return ONLY the raw SQL query.
+user_prompt: |
+  SQLite Schema:
+  {{ schema_summary }}
+
+  User Question:
+  {{ query }}
+
+  Failed SQL:
+  {{ failed_sql }}
+
+  SQLite Error:
+  {{ sql_error }}

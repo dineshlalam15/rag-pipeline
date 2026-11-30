@@ -5,7 +5,7 @@ import logging
 
 from app.contracts.evaluation import EvaluationReport
 from app.generation.llm_client import LLMClient
-from app.prompts import format_prompt, get_prompt
+from app.prompts import get_prompt, render_prompt
 
 logger = logging.getLogger("rag_pipeline.evaluation")
 
@@ -28,7 +28,7 @@ class LLMAsAJudge:
         """Score Faithfulness and Answer Relevancy between 0.0 and 1.0."""
         joined_context = "\n---\n".join(contexts) if contexts else "(no context)"
         system_prompt = get_prompt("judge", "system_prompt")
-        user_prompt = format_prompt(
+        user_prompt = render_prompt(
             "judge",
             "user_prompt",
             query=query,

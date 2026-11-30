@@ -1,15 +1,20 @@
 """LangGraph mixed-batch ingestion workflow routing text vs. tabular files in parallel."""
 
 import logging
-import operator
 from pathlib import Path
-from typing import Annotated, Any, TypedDict
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy, Send
 
-from app.contracts.ingestion import IngestedFileResult, TextChunk
-from app.ingestion.chunker import split_text_into_chunks
+from app.contracts.ingestion import (
+    BatchIngestionState,
+    FileIngestionState,
+    IngestedFileResult,
+    IngestionItemInput,
+    TextChunk,
+)
+from app.ingestion.chunker import resolve_chunk_config, split_text_into_chunks
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.parser import parse_document_bytes
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
@@ -19,37 +24,6 @@ from app.ingestion.validator import classify_document_kind
 from app.retrieval.vector_store import PineconeHybridStore
 
 logger = logging.getLogger("rag_pipeline.ingestion_graph")
-
-
-class IngestionItemInput(TypedDict):
-    """Descriptor for one locally stored file entering the ingestion graph."""
-
-    document_id: str
-    filename: str
-    file_path: str
-    parser_flow: str
-
-
-class BatchIngestionState(TypedDict):
-    """Shared state across parallel file-ingestion branches."""
-
-    namespace: str
-    items: list[IngestionItemInput]
-    chunk_size: int
-    chunk_overlap: int
-    results: Annotated[list[IngestedFileResult], operator.add]
-
-
-class FileIngestionState(TypedDict):
-    """Isolated branch payload dispatched per file via LangGraph Send."""
-
-    namespace: str
-    document_id: str
-    filename: str
-    file_path: str
-    parser_flow: str
-    chunk_size: int
-    chunk_overlap: int
 
 
 def _upsert_text_chunks(
@@ -258,16 +232,20 @@ class IngestionWorkflow:
         self,
         namespace: str,
         items: list[IngestionItemInput],
-        chunk_size: int = 800,
-        chunk_overlap: int = 120,
+        chunk_size: int | None = None,
+        chunk_overlap: int | None = None,
     ) -> list[IngestedFileResult]:
         """Execute the mixed-file ingestion graph and return per-file results."""
+        resolved_chunk_size, resolved_chunk_overlap = resolve_chunk_config(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
         final_state = self._graph.invoke(
             {
                 "namespace": namespace,
                 "items": items,
-                "chunk_size": chunk_size,
-                "chunk_overlap": chunk_overlap,
+                "chunk_size": resolved_chunk_size,
+                "chunk_overlap": resolved_chunk_overlap,
                 "results": [],
             }
         )

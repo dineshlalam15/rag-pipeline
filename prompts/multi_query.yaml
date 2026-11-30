@@ -1,0 +1,7 @@
+name: multi_query
+version: "1.0"
+description: Expand a user question into diverse search query formulations for higher recall.
+input_variables:
+  - needed
+system_prompt: |
+  You rewrite search queries for a RAG system. Generate {{ needed }} concise alternative search queries that capture different phrasings or keywords of the user's question. Output one query per line with no numbering.

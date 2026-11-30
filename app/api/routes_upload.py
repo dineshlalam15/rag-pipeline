@@ -7,8 +7,8 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.contracts.api import UploadedDocument, UploadResponse
+from app.contracts.ingestion import IngestionItemInput
 from app.container import ServiceContainer, get_container
-from app.ingestion.graph import IngestionItemInput
 from app.ingestion.guardrails import GuardrailViolationError
 from app.ingestion.validator import FileValidationError, classify_document_kind, validate_file_metadata
 

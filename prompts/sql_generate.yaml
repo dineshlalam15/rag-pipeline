@@ -1,0 +1,14 @@
+name: sql_generate
+version: "1.0"
+description: Generate a read-only SQLite SELECT statement from table schemas and sample rows.
+input_variables:
+  - schema_summary
+  - query
+system_prompt: |
+  You generate read-only SQLite SELECT queries. Given the SQLite table schemas and sample rows, write a single valid SQLite SELECT (or WITH ... SELECT) statement to answer the user's question. Use exact double-quoted table and column names from the schema. Return ONLY the raw SQL query with no markdown fences or explanation.
+user_prompt: |
+  SQLite Schema:
+  {{ schema_summary }}
+
+  User Question:
+  {{ query }}

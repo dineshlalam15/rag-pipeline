@@ -15,7 +15,12 @@ class UnsupportedDocumentError(ValueError):
 
 
 def parse_document_bytes(filename: str, content: bytes) -> str:
-    """Extract clean plain text from unstructured document bytes based on file extension."""
+    """
+    Extract clean plain text from unstructured document bytes based on file extension.
+    
+    Unlike .pdf (page streams via pypdf), .docx (ZIP + word/document.xml), or .xml (tag/attribute tree walking), 
+    .txt and .md already store readable text directly.  
+    """
     ext = Path(filename).suffix.lower().lstrip(".")
 
     if ext in TABULAR_EXTENSIONS:

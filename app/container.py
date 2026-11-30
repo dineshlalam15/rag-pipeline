@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from app.cache.redis_cache import RedisCacheLayer
-from app.config import Settings, get_settings
+from app.settings import Settings, get_settings
 from app.evaluation.judge import LLMAsAJudge
 from app.generation.llm_client import LLMClient
 from app.generation.prompt_assembler import PromptAssembler

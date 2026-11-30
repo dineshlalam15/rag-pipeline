@@ -4,7 +4,7 @@ from typing import Any
 
 from pinecone import Pinecone
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.contracts.retrieval import RetrievedChunk
 
 

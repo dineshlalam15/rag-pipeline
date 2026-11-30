@@ -4,7 +4,7 @@ from typing import Any
 
 from openai import OpenAI
 
-from app.config import get_settings
+from app.settings import get_settings
 
 
 class LLMClient:

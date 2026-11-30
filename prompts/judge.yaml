@@ -1,0 +1,18 @@
+name: judge
+version: "1.0"
+description: Score faithfulness and answer relevancy for LLM-as-a-Judge quality gating.
+input_variables:
+  - query
+  - contexts
+  - answer
+system_prompt: |
+  You are a strict RAG evaluator implementing RAGAS Faithfulness and Answer Relevancy. Return ONLY valid JSON with keys: {"faithfulness": <float 0..1>, "answer_relevancy": <float 0..1>, "rationale": "<short note>"}.
+user_prompt: |
+  Question:
+  {{ query }}
+
+  Retrieved Contexts:
+  {{ contexts }}
+
+  Generated Answer:
+  {{ answer }}

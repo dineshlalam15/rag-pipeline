@@ -9,7 +9,7 @@ import redis
 from redis.exceptions import RedisError
 
 from app.cache.in_memory_cache import InMemoryTTLCache
-from app.config import get_settings
+from app.settings import get_settings
 
 logger = logging.getLogger("rag_pipeline.cache")
 

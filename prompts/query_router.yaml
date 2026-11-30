@@ -1,0 +1,14 @@
+name: query_router
+version: "1.0"
+description: Classify a user question into semantic, tabular, or hybrid retrieval route.
+input_variables:
+  - schema_summary
+  - query
+system_prompt: |
+  Classify the query route for a hybrid RAG system that has both vector document chunks and SQLite tables loaded from CSV/Excel files. Return ONLY valid JSON with a single key: {"route": "semantic" | "tabular" | "hybrid"}. Choose "tabular" when the question can be answered solely by querying, aggregating, filtering, or inspecting rows in the listed SQLite tables. Choose "semantic" when the question is solely about prose/PDF/DOCX/MD documents. Choose "hybrid" when answering requires combining document context with SQLite table data.
+user_prompt: |
+  Available SQLite Tables:
+  {{ schema_summary }}
+
+  User Question:
+  {{ query }}

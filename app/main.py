@@ -9,22 +9,27 @@ from fastapi import FastAPI, Request
 
 from app.api.routes_query import router as query_router
 from app.api.routes_upload import router as upload_router
-from app.config import get_settings
+from app.settings import get_settings
 from app.logging_utils import configure_logging
+from app.prompts import get_prompt_registry
 
 logger = logging.getLogger("rag_pipeline.api")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Initialize logging and configuration at application startup."""
+    """Initialize logging, configuration, and prompt templates at application startup."""
     settings = get_settings()
     configure_logging(
         level=settings.log_level,
         enable_file_logs=settings.enable_file_logs,
         log_file_path=settings.log_file_path,
     )
-    logger.info("FastAPI RAG backend started", extra={"extra_fields": {"env": settings.app_env}})
+    loaded_prompts = get_prompt_registry(settings.prompts_dir).load_all()
+    logger.info(
+        "FastAPI RAG backend started",
+        extra={"extra_fields": {"env": settings.app_env, "prompts_loaded": len(loaded_prompts)}},
+    )
     yield
 
 

@@ -1,6 +1,7 @@
-"""Data ingestion layer Pydantic contracts."""
+"""Data ingestion layer Pydantic and LangGraph state contracts."""
 
-from typing import Any, Literal
+import operator
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -37,3 +38,34 @@ class IngestedFileResult(BaseModel):
     chunks_upserted: int = 0
     tables_loaded: list[str] = Field(default_factory=list)
     rows_loaded: int = 0
+
+
+class IngestionItemInput(TypedDict):
+    """Descriptor for one locally stored file entering the ingestion graph."""
+
+    document_id: str
+    filename: str
+    file_path: str
+    parser_flow: str
+
+
+class BatchIngestionState(TypedDict):
+    """Shared state across parallel file-ingestion branches."""
+
+    namespace: str
+    items: list[IngestionItemInput]
+    chunk_size: int
+    chunk_overlap: int
+    results: Annotated[list[IngestedFileResult], operator.add]
+
+
+class FileIngestionState(TypedDict):
+    """Isolated branch payload dispatched per file via LangGraph Send."""
+
+    namespace: str
+    document_id: str
+    filename: str
+    file_path: str
+    parser_flow: str
+    chunk_size: int
+    chunk_overlap: int
