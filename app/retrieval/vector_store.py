@@ -20,6 +20,19 @@ def _scale_hybrid_vectors(
     return scaled_dense, {"indices": sparse_indices, "values": sparse_values}
 
 
+def build_pinecone_filter(
+    source: str | None = None,
+    document_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Build a Pinecone metadata filter targeting a specific source filename or document_id."""
+    clauses: dict[str, Any] = {}
+    if source and source.strip():
+        clauses["source"] = {"$eq": source.strip()}
+    if document_id and document_id.strip():
+        clauses["document_id"] = {"$eq": document_id.strip()}
+    return clauses or None
+
+
 class PineconeHybridStore:
     """Wrapper around Pinecone index for chunk upserts and dense+sparse hybrid queries."""
 
@@ -72,6 +85,7 @@ class PineconeHybridStore:
         top_k: int = 20,
         namespace: str | None = None,
         alpha: float = 0.7,
+        metadata_filter: dict[str, Any] | None = None,
     ) -> list[RetrievedChunk]:
         """Run dense + sparse hybrid similarity search against Pinecone DB."""
         index = self._get_index()
@@ -86,6 +100,8 @@ class PineconeHybridStore:
         }
         if scaled_sparse["indices"]:
             query_kwargs["sparse_vector"] = scaled_sparse
+        if metadata_filter:
+            query_kwargs["filter"] = metadata_filter
 
         response = index.query(**query_kwargs)
         matches = response.get("matches", []) if isinstance(response, dict) else getattr(response, "matches", [])

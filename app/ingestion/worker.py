@@ -8,6 +8,7 @@ from app.cache.redis_cache import RedisCacheLayer
 from app.config import get_settings
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.graph import IngestionWorkflow
+from app.ingestion.guardrails import UploadGuardrails
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
 from app.ingestion.storage import LocalDocumentStorage
 from app.ingestion.validator import classify_document_kind
@@ -63,6 +64,13 @@ def ingest_file_cli(file_path: str, namespace: str | None = None) -> int:
     )
     source = Path(file_path).resolve()
     storage = LocalDocumentStorage(base_dir=source.parent)
+    ext = source.suffix.lower().lstrip(".")
+    UploadGuardrails.from_settings(settings).inspect_upload(
+        filename=source.name,
+        ext=ext,
+        content=source.read_bytes(),
+    )
+
     cache = RedisCacheLayer()
     embedder = TextEmbedder(cache=cache)
     vector_store = PineconeHybridStore()

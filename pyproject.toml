@@ -1,7 +1,7 @@
 [project]
 name = "rag-pipeline"
 version = "0.1.0"
-description = "RAG pipeline with FastAPI, Pinecone hybrid search, Redis caching, and LLM-as-a-Judge evaluation."
+description = "LangGraph RAG pipeline with FastAPI, upload security guardrails, multi-format parsing (PDF/DOCX/XML/MD/CSV/XLSX), temporary SQLite SQL, Pinecone hybrid search with source/document_id filtering, local CrossEncoder reranking, Redis caching, and LLM-as-a-Judge evaluation."
 readme = "README.md"
 requires-python = ">=3.11"
 

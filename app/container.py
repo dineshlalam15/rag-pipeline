@@ -1,4 +1,4 @@
-"""Dependency container wiring shared local RAG pipeline services."""
+"""Service container wiring and caching shared local RAG pipeline services."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -10,6 +10,7 @@ from app.generation.llm_client import LLMClient
 from app.generation.prompt_assembler import PromptAssembler
 from app.ingestion.embedder import TextEmbedder
 from app.ingestion.graph import IngestionWorkflow
+from app.ingestion.guardrails import UploadGuardrails
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
 from app.ingestion.storage import LocalDocumentStorage
 from app.retrieval.multi_query import MultiQueryRetriever
@@ -31,6 +32,7 @@ class ServiceContainer:
     judge: LLMAsAJudge
     sqlite_store: LocalSQLiteTableStore | None = None
     ingestion_workflow: IngestionWorkflow | None = None
+    guardrails: UploadGuardrails | None = None
 
     def __post_init__(self) -> None:
         if self.sqlite_store is None:
@@ -42,6 +44,8 @@ class ServiceContainer:
                 vector_store=self.vector_store,
                 sqlite_store=self.sqlite_store,
             )
+        if self.guardrails is None:
+            self.guardrails = UploadGuardrails.from_settings(self.settings)
 
 
 @lru_cache(maxsize=1)
@@ -100,6 +104,7 @@ def get_container() -> ServiceContainer:
         vector_store=vector_store,
         sqlite_store=sqlite_store,
     )
+    guardrails = UploadGuardrails.from_settings(settings)
 
     return ServiceContainer(
         settings=settings,
@@ -111,4 +116,5 @@ def get_container() -> ServiceContainer:
         judge=judge,
         sqlite_store=sqlite_store,
         ingestion_workflow=ingestion_workflow,
+        guardrails=guardrails,
     )

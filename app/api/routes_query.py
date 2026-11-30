@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 
 from app.api.routes_upload import process_uploaded_files
 from app.contracts.api import AskResponse, Citation, QueryRequest, QueryResponse
-from app.dependencies import ServiceContainer, get_container
+from app.container import ServiceContainer, get_container
 
 router = APIRouter(prefix="/api/v1", tags=["query"])
 
@@ -21,6 +21,8 @@ async def query_rag(
         top_k=payload.top_k,
         bypass_cache=payload.bypass_cache,
         evaluate=payload.evaluate,
+        source=payload.source,
+        document_id=payload.document_id,
     )
 
     return QueryResponse(
@@ -29,6 +31,8 @@ async def query_rag(
         cache_hit=result.cache_hit,
         queries_used=result.queries_used,
         route_used=result.route_used,
+        source=result.source,
+        document_id=result.document_id,
         sql_queries=result.sql_queries,
         evaluation=result.evaluation,
     )
@@ -41,6 +45,9 @@ async def upload_and_ask(
     file: UploadFile | None = File(default=None),
     files: list[UploadFile] | None = File(default=None),
     namespace: str | None = Form(default=None),
+    source: str | None = Form(default=None),
+    filename: str | None = Form(default=None),
+    document_id: str | None = Form(default=None),
     top_k: int | None = Form(default=None),
     bypass_cache: bool = Form(default=False),
     evaluate: bool = Form(default=True),
@@ -70,6 +77,8 @@ async def upload_and_ask(
         top_k=top_k,
         bypass_cache=bypass_cache,
         evaluate=evaluate,
+        source=source or filename,
+        document_id=document_id,
     )
 
     return AskResponse(
@@ -78,6 +87,8 @@ async def upload_and_ask(
         cache_hit=result.cache_hit,
         queries_used=result.queries_used,
         route_used=result.route_used,
+        source=result.source,
+        document_id=result.document_id,
         sql_queries=result.sql_queries,
         evaluation=result.evaluation,
         uploaded_documents=uploaded_docs,

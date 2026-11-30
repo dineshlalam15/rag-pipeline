@@ -2,6 +2,12 @@
 .venv/
 data/
 logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
 __pycache__/
 *.py[cod]
 *$py.class

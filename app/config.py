@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     enable_async_evaluation: bool = True
     eval_cache_min_score: float = Field(default=0.75, ge=0.0, le=1.0)
 
+    # Upload Security Guardrails
+    enable_upload_guardrails: bool = True
+    enable_content_moderation: bool = True
+    moderation_model: str = "omni-moderation-latest"
+    moderation_fail_closed: bool = False
+    require_clamav: bool = False
+    max_zip_uncompressed_mb: int = Field(default=100, ge=1)
+    max_images_per_document: int = Field(default=20, ge=1)
+
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024

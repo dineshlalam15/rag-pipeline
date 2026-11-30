@@ -7,8 +7,9 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.contracts.api import UploadedDocument, UploadResponse
-from app.dependencies import ServiceContainer, get_container
+from app.container import ServiceContainer, get_container
 from app.ingestion.graph import IngestionItemInput
+from app.ingestion.guardrails import GuardrailViolationError
 from app.ingestion.validator import FileValidationError, classify_document_kind, validate_file_metadata
 
 logger = logging.getLogger("rag_pipeline.upload")
@@ -43,9 +44,15 @@ async def process_uploaded_files(
                 allowed_extensions=settings.allowed_extensions_set,
                 content_type=upload.content_type,
             )
-        except FileValidationError as exc:
+            safe_name = Path(upload.filename or f"document.{ext}").name
+            assert container.guardrails is not None
+            container.guardrails.inspect_upload(filename=safe_name, ext=ext, content=content)
+        except (FileValidationError, GuardrailViolationError) as exc:
+            logger.warning(
+                "Upload rejected by validation/guardrails",
+                extra={"extra_fields": {"filename": upload.filename, "reason": str(exc)}},
+            )
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        safe_name = Path(upload.filename or f"document.{ext}").name
         parser_flow = classify_document_kind(ext)
         validated_items.append((safe_name, len(content), content, parser_flow))
 

@@ -148,11 +148,26 @@ class LocalSQLiteTableStore:
 
         return loaded_tables
 
-    def list_tables(self, namespace: str) -> list[dict[str, Any]]:
-        """Return metadata for all SQLite tables registered in the given namespace."""
+    def list_tables(
+        self,
+        namespace: str,
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return metadata for SQLite tables registered in the namespace (optionally filtered)."""
         db_path = self._safe_db_path(namespace)
         if not db_path.exists():
             return []
+
+        conditions: list[str] = []
+        params: list[Any] = []
+        if source and source.strip():
+            conditions.append("source = ?")
+            params.append(source.strip())
+        if document_id and document_id.strip():
+            conditions.append("document_id = ?")
+            params.append(document_id.strip())
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
@@ -162,12 +177,14 @@ class LocalSQLiteTableStore:
             if exists is None:
                 return []
             rows = conn.execute(
-                """
+                f"""
                 SELECT table_name, namespace, document_id, source, sheet_name,
                        columns_json, column_types_json, row_count, created_at
                 FROM _rag_table_registry
+                {where_clause}
                 ORDER BY created_at ASC, rowid ASC
-                """
+                """,
+                params,
             ).fetchall()
 
         return [
@@ -216,9 +233,15 @@ class LocalSQLiteTableStore:
             f"SELECT * FROM {_quote_ident(table_name)} LIMIT {int(limit)}",
         )
 
-    def describe_schema(self, namespace: str, sample_rows: int = 2) -> str:
-        """Format all registered SQLite tables and sample rows for router/SQL prompts."""
-        tables = self.list_tables(namespace)
+    def describe_schema(
+        self,
+        namespace: str,
+        sample_rows: int = 2,
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> str:
+        """Format registered SQLite tables and sample rows for router/SQL prompts."""
+        tables = self.list_tables(namespace, source=source, document_id=document_id)
         if not tables:
             return ""
         blocks: list[str] = []

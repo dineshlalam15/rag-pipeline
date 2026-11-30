@@ -3,6 +3,7 @@
 import json
 import logging
 import operator
+from pathlib import Path
 import re
 import sqlite3
 from typing import Annotated, Any, Literal, TypedDict
@@ -19,7 +20,7 @@ from app.ingestion.embedder import TextEmbedder
 from app.ingestion.sqlite_store import LocalSQLiteTableStore
 from app.retrieval.multi_query import MultiQueryRetriever
 from app.retrieval.reranker import CrossEncoderReranker
-from app.retrieval.vector_store import PineconeHybridStore
+from app.retrieval.vector_store import PineconeHybridStore, build_pinecone_filter
 
 logger = logging.getLogger("rag_pipeline.query_graph")
 
@@ -79,6 +80,8 @@ def _parse_route(raw: str) -> Literal["semantic", "tabular", "hybrid"]:
 class SemanticInput(TypedDict):
     query: str
     namespace: str
+    source: str | None
+    document_id: str | None
     top_k: int
     top_m: int
 
@@ -91,6 +94,8 @@ class SemanticOutput(TypedDict):
 class SemanticState(TypedDict):
     query: str
     namespace: str
+    source: str | None
+    document_id: str | None
     top_k: int
     top_m: int
     queries_used: list[str]
@@ -101,6 +106,8 @@ class SemanticState(TypedDict):
 class HybridSearchTask(TypedDict):
     expanded_query: str
     namespace: str
+    source: str | None
+    document_id: str | None
     top_k: int
 
 
@@ -129,6 +136,8 @@ class SQLState(TypedDict):
 class QueryWorkflowState(TypedDict):
     query: str
     namespace: str
+    source: str | None
+    document_id: str | None
     top_k: int
     top_m: int
     bypass_cache: bool
@@ -237,7 +246,12 @@ class QueryWorkflow:
     ) -> Command[Literal["route_query", "__end__"]]:
         if state["bypass_cache"]:
             return Command(update={"cache_hit": False}, goto="route_query")
-        cached = self.cache.get_query_response(query=state["query"], namespace=state["namespace"])
+        cached = self.cache.get_query_response(
+            query=state["query"],
+            namespace=state["namespace"],
+            source=state.get("source"),
+            document_id=state.get("document_id"),
+        )
         if cached is None:
             return Command(update={"cache_hit": False}, goto="route_query")
         return Command(
@@ -249,13 +263,24 @@ class QueryWorkflow:
         self,
         state: QueryWorkflowState,
     ) -> Command[Literal["semantic_rag", "tabular_sql"]]:
-        if self.sqlite_store is None or not self.sqlite_store.list_tables(state["namespace"]):
+        source = state.get("source")
+        document_id = state.get("document_id")
+        if self.sqlite_store is None or not self.sqlite_store.list_tables(
+            state["namespace"],
+            source=source,
+            document_id=document_id,
+        ):
             return Command(
                 update={"route_used": "semantic", "schema_summary": ""},
                 goto="semantic_rag",
             )
 
-        schema_summary = self.sqlite_store.describe_schema(state["namespace"], sample_rows=2)
+        schema_summary = self.sqlite_store.describe_schema(
+            state["namespace"],
+            sample_rows=2,
+            source=source,
+            document_id=document_id,
+        )
         user_prompt = (
             f"Available SQLite Tables:\n{schema_summary}\n\n"
             f"User Question:\n{state['query']}"
@@ -302,6 +327,8 @@ class QueryWorkflow:
                 {
                     "expanded_query": q,
                     "namespace": state["namespace"],
+                    "source": state.get("source"),
+                    "document_id": state.get("document_id"),
                     "top_k": state["top_k"],
                 },
             )
@@ -316,11 +343,16 @@ class QueryWorkflow:
         expanded_query = state["expanded_query"]
         dense = self.embedder.embed_query(expanded_query)
         sparse = self.embedder.sparse_vector(expanded_query)
+        metadata_filter = build_pinecone_filter(
+            source=state.get("source"),
+            document_id=state.get("document_id"),
+        )
         matches = self.vector_store.hybrid_search(
             dense_vector=dense,
             sparse_vector=sparse,
             top_k=state["top_k"],
             namespace=state["namespace"],
+            metadata_filter=metadata_filter,
         )
         return {"candidate_chunks": matches}
 
@@ -469,6 +501,8 @@ class QueryWorkflow:
             queries_used=state.get("queries_used", []),
             contexts=contexts,
             namespace=state["namespace"],
+            source=state.get("source"),
+            document_id=state.get("document_id"),
             route_used=state.get("route_used", "semantic"),  # type: ignore[arg-type]
             sql_queries=state.get("sql_queries", []),
         )
@@ -495,6 +529,8 @@ class QueryWorkflow:
                 query=state["query"],
                 namespace=result.namespace,
                 payload=result.to_cache_payload(),
+                source=result.source,
+                document_id=result.document_id,
             )
             logger.info(
                 "LLM-as-a-Judge passed; response cached in Redis",
@@ -535,12 +571,18 @@ class QueryWorkflow:
         top_m: int = 5,
         bypass_cache: bool = False,
         evaluate: bool = True,
+        source: str | None = None,
+        document_id: str | None = None,
     ) -> QueryResult:
         """Execute the end-to-end query LangGraph workflow and return QueryResult."""
+        resolved_source = Path(source.strip()).name if source and source.strip() else None
+        resolved_doc_id = document_id.strip() if document_id and document_id.strip() else None
         final_state = self._graph.invoke(
             {
                 "query": query,
                 "namespace": namespace,
+                "source": resolved_source,
+                "document_id": resolved_doc_id,
                 "top_k": top_k,
                 "top_m": top_m,
                 "bypass_cache": bypass_cache,

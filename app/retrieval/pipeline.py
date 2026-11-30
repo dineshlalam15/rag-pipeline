@@ -68,6 +68,8 @@ class RAGPipeline:
         top_k: int | None = None,
         bypass_cache: bool = False,
         evaluate: bool = True,
+        source: str | None = None,
+        document_id: str | None = None,
     ) -> QueryResult:
         """Execute LangGraph query workflow including Judge cache gate."""
         target_ns = namespace or self.default_namespace
@@ -79,4 +81,6 @@ class RAGPipeline:
             top_m=self.top_m,
             bypass_cache=bypass_cache,
             evaluate=evaluate,
+            source=source,
+            document_id=document_id,
         )

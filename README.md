@@ -1,66 +1,56 @@
-# RAG Pipeline (Local)
+# RAG Pipeline (LangGraph + Hybrid RAG + Tabular SQL)
 
-Local Retrieval-Augmented Generation (RAG) backend built with **FastAPI**, **Pinecone** (Hybrid Search), **Redis** (Query + Embedding Cache, with in-memory TTL fallback), and **LLM-as-a-Judge** (Faithfulness & Relevancy evaluation).
+Standalone local **FastAPI** Retrieval-Augmented Generation (RAG) backend built around two **LangGraph** `StateGraph` workflows:
+
+1. **`IngestionWorkflow`** — Validates mixed multi-file uploads (`pdf`, `docx`, `xml`, `md`, `txt`, `csv`, `xlsx`) and fans out parallel per-file branches via `Send`: unstructured documents chunk via `RecursiveCharacterTextSplitter` / `MarkdownTextSplitter` into **Pinecone**, while spreadsheets load into temporary per-namespace **SQLite** tables alongside compact `tabular_schema` summary cards in Pinecone.
+2. **`QueryWorkflow`** — Checks **Query Cache (1 hr)** first, routes questions dynamically via `Command` across **Pinecone Hybrid Search** (`MultiQueryRetriever` → parallel dense + sparse queries → local `sentence-transformers` `CrossEncoderReranker`), **SQLite Text-to-SQL** (strict read-only `SELECT`/`WITH` with bounded `fix_sql` error recovery), or **both subgraphs in parallel**, synthesizes cited `[1]` + `[SQL-1]` answers, and gates caching with **LLM-as-a-Judge**.
 
 ---
 
 ## Architecture Flow
 
+### 1. Mixed-Format Ingestion (`IngestionWorkflow`)
+
 ```mermaid
 flowchart TD
-    Client["Postman / API Client - Upload Files and Prompt"] --> Validator["File Validator Check - Size and Type"]
-    Validator --> FastAPI["FastAPI Backend - Local Server"]
-    FastAPI <--> Logs["Local JSON Logs - Stdout or Rotating File"]
+    Upload["POST /api/v1/upload or /api/v1/ask"] --> Validate["File Validator + Security Guardrails (Malware, Encryption, Macros, Moderation)"]
+    Validate --> LocalStore["Save to ./data/uploads"]
+    LocalStore --> Dispatch{"LangGraph Send per file"}
 
-    subgraph Ingestion["Data Ingestion Layer - Background Task"]
-        LocalStore["Local Disk Storage - data/uploads"] --> Worker["Background Worker"]
-        Worker --> Parse["Data Parsing - File Type"]
-        Parse --> Chunks["Chunks"]
-        Chunks --> Embed["Embed Text"]
-        Embed --> Pinecone["Pinecone DB"]
-    end
+    Dispatch -->|"pdf, docx, xml, md, txt"| TextParse["Unstructured Parser (pypdf, zipfile/ET, XML)"]
+    TextParse --> Chunk["RecursiveCharacterTextSplitter / MarkdownTextSplitter"]
+    Chunk --> EmbedText["OpenAI Dense (24h Embed Cache) + Sparse blake2b"]
+    EmbedText --> Pinecone["Pinecone Hybrid Index"]
 
-    subgraph Retrieval["Retrieval and Generation"]
-        MQ["Multi-Query Retrieval"] --> Hybrid["Hybrid Search"]
-        Hybrid -->|"Relevant Chunks"| CrossEnc["Cross Encoder"]
-        CrossEnc -->|"Filtered Chunks"| Prompt["Prompt Assembly - Augmented"]
-        Prompt --> LLM["LLM Final Output - Generation"]
-    end
+    Dispatch -->|"csv, xlsx"| TabularParse["Tabular Parser (csv, openpyxl multi-sheet, types)"]
+    TabularParse --> SQLite["Per-Namespace SQLite (./data/sqlite/<ns>.db)"]
+    SQLite --> SchemaCards["Build tabular_schema Summary Cards"]
+    SchemaCards --> EmbedSchema["OpenAI Dense + Sparse"]
+    EmbedSchema --> Pinecone
 
-    subgraph Cache["Cache Layer - Redis or Memory"]
-        QueryCache["Query Cache - 1 hr"]
-        EmbedCache["Embedding Cache - 24 hrs"]
-    end
-
-    subgraph Eval["Evaluation Layer"]
-        Judge["LLM as a Judge - RAGAS: Faithfulness and Relevancy"]
-    end
-
-    FastAPI -->|"Upload File"| LocalStore
-    FastAPI -->|"User Query"| MQ
-    FastAPI <-->|"Read Cache unless bypass_cache"| QueryCache
-    Embed <-->|"Read or Save Embeddings"| EmbedCache
-    Pinecone <-->|"Vector and Keyword Search"| Hybrid
-    LLM -->|"Final Answer Back to UI"| FastAPI
-    LLM -->|"Background Eval"| Judge
-    Judge -->|"Score >= 0.75: Save 1 hr"| QueryCache
-    Judge -.->|"Score < 0.75: Skip Cache + Log"| Logs
+    Pinecone --> Finalize["finalize_batch: Bump Corpus Version"]
 ```
 
-### Flow Summary
+### 2. Query Routing, Parallel Retrieval & Judge Gate (`QueryWorkflow`)
 
-1. **Entry & Validation (`app/api/`, `app/ingestion/validator.py`)**
-   - Uploaded files pass size and file-type validation before being saved locally.
-   - `FastAPI` routes upload requests to the **Data Ingestion Layer** and questions to **Retrieval & Generation**, writing structured JSON logs locally.
-2. **Data Ingestion Layer (`app/ingestion/`)**
-   - Files save to `./data/uploads` via `LocalDocumentStorage`.
-   - FastAPI triggers `ingest_local_document` in the background to parse documents by file type, split into overlapping chunks, generate embeddings (using **24 hr Embedding Cache**), upsert vectors to **Pinecone DB**, and bump the namespace corpus version so stale answers invalidate automatically.
-3. **Retrieval & Generation (`app/retrieval/`, `app/generation/`)**
-   - Checks **Query Cache (1 hr)** first unless `bypass_cache=true`.
-   - On cache miss: expands the question (**Multi-Query Retrieval**), runs **Hybrid Search** against **Pinecone DB**, reranks with a **Cross Encoder**, assembles an augmented prompt, and returns the final cited answer immediately.
-4. **Evaluation Layer (`app/evaluation/judge.py`)**
-   - Runs **LLM-as-a-Judge** (RAGAS-style **Faithfulness** and **Relevancy** scoring) asynchronously after replying to the user.
-   - Only answers scoring `>= 0.75` (`EVAL_CACHE_MIN_SCORE`) are saved to **Query Cache (1 hr)**; low-scoring answers are skipped and logged.
+```mermaid
+flowchart TD
+    Query["POST /api/v1/query or /api/v1/ask"] --> QCache{"check_query_cache (1 hr TTL)"}
+    QCache -->|"Hit"| ReturnHit["Return Cached Answer"]
+    QCache -->|"Miss (LangGraph Command)"| Router{"route_query (Skip LLM if no SQLite tables)"}
+
+    Router -->|"semantic"| SemanticSub["semantic_rag Subgraph: multi_query -> Send(hybrid_search + metadata filter) -> CrossEncoder"]
+    Router -->|"tabular"| SQLSub["tabular_sql Subgraph: generate_sql -> query_readonly <-> fix_sql (scoped by source/doc)"]
+    Router -->|"hybrid (parallel)"| Both["Run semantic_rag & tabular_sql in Parallel"]
+
+    SemanticSub --> Synth["synthesize_answer ([1] chunks + [SQL-1] SQL rows)"]
+    SQLSub --> Synth
+    Both --> Synth
+
+    Synth --> Judge{"judge_and_cache (RAGAS Faithfulness & Relevancy)"}
+    Judge -->|"Both >= 0.75"| SaveCache["Save to Query Cache & Return"]
+    Judge -->|"Below 0.75"| SkipCache["Skip Cache, Log & Return"]
+```
 
 ---
 
@@ -69,34 +59,40 @@ flowchart TD
 ```text
 rag-pipeline/
 ├── app/
-│   ├── main.py                  # FastAPI entrypoint, lifespan, local JSON logging
-│   ├── config.py                # Typed Pydantic settings (.env)
-│   ├── logging_utils.py         # Structured JSON stdout & rotating file logger
-│   ├── contracts/               # Centralized Pydantic schemas (API, ingestion, retrieval, eval)
+│   ├── main.py                        # FastAPI entrypoint, lifespan, JSON request latency middleware
+│   ├── config.py                      # Typed Pydantic settings (.env)
+│   ├── container.py                   # ServiceContainer wiring cache, stores, guardrails, workflows, judge
+│   ├── logging_utils.py               # Structured JSON stdout & rotating file logger
+│   ├── contracts/                     # Centralized Pydantic schemas (api, ingestion, retrieval, eval)
 │   ├── api/
-│   │   ├── routes_upload.py     # POST /api/v1/upload
-│   │   └── routes_query.py      # POST /api/v1/query
+│   │   ├── routes_upload.py           # POST /api/v1/upload (sync or background mixed-file batch)
+│   │   └── routes_query.py            # POST /api/v1/query & POST /api/v1/ask
 │   ├── ingestion/
-│   │   ├── validator.py         # File size & type validator
-│   │   ├── storage.py           # Local filesystem storage (data/uploads)
-│   │   ├── parser.py            # Extract text by file type (pdf, txt, md, docx)
-│   │   ├── chunker.py           # Overlapping text splitter
-│   │   ├── embedder.py          # Embedding generator + 24h Redis/memory cache
-│   │   └── worker.py            # Local background & CLI ingestion runner
+│   │   ├── validator.py               # Size, extension & MIME checks + text/tabular router
+│   │   ├── guardrails.py              # Pre-parsing malware, encryption, macro, ZIP-bomb & moderation checks
+│   │   ├── storage.py                 # Safe local disk storage (./data/uploads)
+│   │   ├── parser.py                  # Unstructured parsers (.pdf, .docx, .xml, .md, .txt)
+│   │   ├── tabular_parser.py          # Tabular parsers (.csv, multi-sheet .xlsx) + type inference
+│   │   ├── sqlite_store.py            # Per-namespace SQLite tables, schema cards & read-only SQL
+│   │   ├── chunker.py                 # RecursiveCharacterTextSplitter & MarkdownTextSplitter
+│   │   ├── embedder.py                # OpenAI dense embeddings (24h cache) + blake2b sparse vectors
+│   │   ├── graph.py                   # LangGraph IngestionWorkflow (Send fan-out + RetryPolicy)
+│   │   └── worker.py                  # Single-file & CLI entrypoint delegating to IngestionWorkflow
 │   ├── retrieval/
-│   │   ├── multi_query.py       # Query expansion
-│   │   ├── vector_store.py      # Pinecone hybrid upsert & search
-│   │   ├── reranker.py          # Cross-encoder reranker
-│   │   └── pipeline.py          # End-to-end RAG orchestrator
+│   │   ├── graph.py                   # LangGraph QueryWorkflow (Command, RetryPolicy, parallel subgraphs)
+│   │   ├── pipeline.py                # RAGPipeline facade over QueryWorkflow
+│   │   ├── multi_query.py             # LLM query expansion
+│   │   ├── vector_store.py            # Pinecone hybrid dense+sparse upsert & query
+│   │   └── reranker.py                # Local sentence-transformers CrossEncoder (+ lexical fallback)
 │   ├── generation/
-│   │   ├── prompt_assembler.py  # Grounded prompt builder with citations
-│   │   └── llm_client.py        # LLM chat completion client
+│   │   ├── prompt_assembler.py        # Grounded prompt builder combining [1] chunks & [SQL-1] rows
+│   │   └── llm_client.py              # OpenAI Chat Completions wrapper
 │   ├── cache/
-│   │   ├── in_memory_cache.py   # Local TTL fallback & dev memory cache
-│   │   └── redis_cache.py       # Redis Query (1h) & Embedding (24h) cache
+│   │   ├── in_memory_cache.py         # Local TTL fallback cache
+│   │   └── redis_cache.py             # Versioned Query Cache (1h) & Embedding Cache (24h)
 │   └── evaluation/
-│       └── judge.py             # LLM-as-a-Judge (Faithfulness & Relevancy)
-├── tests/                       # Pytest suite (unit + FastAPI integration tests)
+│       └── judge.py                   # LLM-as-a-Judge (Faithfulness & Relevancy)
+├── tests/                             # Pytest suite (validation, parsers, SQLite, graphs, API)
 ├── .env.example
 ├── requirements.txt
 └── pyproject.toml
@@ -118,8 +114,19 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# Fill in OPENAI_API_KEY, PINECONE_API_KEY, and REDIS_URL (or use REDIS_URL=memory://)
+# Fill in OPENAI_API_KEY and PINECONE_API_KEY
+# Use REDIS_URL=memory:// (no local Redis server required) or redis://localhost:6379/0
+# RERANKER_PROVIDER=sentence-transformers (default model: cross-encoder/ms-marco-MiniLM-L-6-v2)
+# ENABLE_UPLOAD_GUARDRAILS=true & ENABLE_CONTENT_MODERATION=true (omni-moderation-latest for text + embedded images)
 ```
+
+### Upload Security Guardrails (`app/ingestion/guardrails.py`)
+
+Before any file is persisted to disk or parsed, `UploadGuardrails.inspect_upload()` blocks:
+- **Spoofed executables & binaries:** `MZ`, `ELF`, Mach-O, `#!` scripts, null bytes in text/CSV/XML, and XML `DOCTYPE`/`ENTITY` (XXE).
+- **Password-protected / encrypted files:** Encrypted PDFs (`/Encrypt` / `is_encrypted`), OLE2 encrypted Office files, and encrypted ZIP archives.
+- **Malware, macros & exploits:** Optional ClamAV scanning (`clamdscan`/`clamscan`; set `REQUIRE_CLAMAV=true` to require), Office VBA macros/ActiveX (`vbaProject.bin`, `activeX/`), ZIP bombs (entry count, uncompressed size, compression ratio), PDF `/JavaScript`/`/OpenAction`/`/Launch`/`/EmbeddedFile`, and CSV DDE formula injection (`=cmd|`, `=HYPERLINK(...)`).
+- **Illegal text & NSFW/nudity images:** Offline illegal-pattern checks plus OpenAI `omni-moderation-latest` scanning across extracted text and embedded PDF/DOCX/XLSX images (`MODERATION_FAIL_CLOSED=true` enforces strict rejection when offline or missing an API key).
 
 ### 3. Run the FastAPI Server
 
@@ -131,12 +138,13 @@ uvicorn app.main:app --reload --port 8000
 
 ```bash
 python -m app.ingestion.worker ./sample.pdf default
+python -m app.ingestion.worker ./sales.xlsx default
 ```
 
 ### 5. Run Tests
 
 ```bash
-pytest
+.venv/bin/pytest -v
 ```
 
 ---
@@ -146,25 +154,38 @@ pytest
 | Method | Path | Body Type | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | — | Service health check |
-| `POST` | `/api/v1/ask` | `form-data` | **Single-step Postman route**: attach `files` (optional, 1 or many) + `prompt`, ingests files immediately, and returns the RAG answer |
-| `POST` | `/api/v1/upload` | `form-data` | Upload 1 or multiple files (`file` or `files`) to `./data/uploads` and ingest (set `sync=true` to wait for completion) |
-| `POST` | `/api/v1/query` | `raw JSON` | Send `{"prompt": "..."}` (or `{"query": "..."}`), checks 1h cache (unless `bypass_cache=true`), runs RAG + async Judge |
+| `POST` | `/api/v1/upload` | `form-data` | Upload 1 or multiple mixed files (`file` or `files`); set `sync=true` to return `parser_flow`, `tables_loaded`, `rows_loaded`, and `chunks_upserted` immediately |
+| `POST` | `/api/v1/query` | `raw JSON` | Send `{"prompt": "..."}` (or `{"query": "..."}`), optionally scoped by `namespace`, `source`/`filename`, or `document_id`; checks 1h Query Cache unless `bypass_cache=true`, runs `QueryWorkflow` + `LLMAsAJudge` |
+| `POST` | `/api/v1/ask` | `form-data` | Single-step route: attach mixed `files` (e.g., `.pdf` + `.xlsx`) + `prompt` (with optional `namespace`, `source`/`filename`, `document_id`), ingests synchronously via `IngestionWorkflow`, and answers via `QueryWorkflow` |
 
-### Testing in Postman
+### Testing Mixed PDF + Excel & Single-File Filtering in Postman
 
-1. **Upload Files + Prompt in One Request (`POST http://127.0.0.1:8000/api/v1/ask`)**
+1. **Combined Mixed Upload + Question (`POST http://127.0.0.1:8000/api/v1/ask`)**
    - Body → **form-data**:
-     - `files` (Type: **File**) → select one or more `.pdf`, `.txt`, `.md`, or `.docx` files
-     - `prompt` (Type: **Text**) → your question
-     - `namespace` (Type: **Text**, optional) → e.g. `default`
-2. **Upload Files Separately (`POST http://127.0.0.1:8000/api/v1/upload`)**
-   - Body → **form-data**: `files` (Type: **File**, multiple allowed) or `file` (Type: **File**), optional `sync` = `true`
-3. **Ask a Prompt Against Indexed Docs (`POST http://127.0.0.1:8000/api/v1/query`)**
+     - `files` (Type: **File**) → attach both `policy.pdf` and `revenue.xlsx`
+     - `prompt` (Type: **Text**) → `"Compare total Q4 revenue in the spreadsheet against the target cap in the PDF"`
+     - `namespace` (Type: **Text**, optional) → e.g. `finance` (defaults to `default`)
+   - Response returns `uploaded_documents` (showing `parser_flow: "text"` vs. `"tabular"` and `tables_loaded`), `route_used` (`"semantic"`, `"tabular"`, or `"hybrid"`), `sql_queries`, `citations`, and `evaluation`.
+2. **Follow-Up Query Across All Files in a Namespace (`POST http://127.0.0.1:8000/api/v1/query`)**
    - Body → **raw → JSON**:
      ```json
      {
-       "prompt": "Summarize the uploaded document",
+       "prompt": "What is the total revenue by quarter?",
+       "namespace": "finance",
+       "bypass_cache": false,
+       "evaluate": true
+     }
+     ```
+3. **Single-File Filtering Inside a Shared Namespace (`POST http://127.0.0.1:8000/api/v1/query`)**
+   - Scoping parameters:
+     - **`namespace`** isolates groups of documents (defaults to `"default"`).
+     - **`source` (or alias `filename`)** scopes retrieval and SQLite tables to a filename inside a shared namespace without needing an internal UUID.
+     - **`document_id`** (returned in `/upload` and `/ask` responses) targets one exact uploaded version when duplicate filenames exist.
+   - Example querying only `policy.pdf` inside `"default"` (Cache keys isolate per file filter automatically):
+     ```json
+     {
+       "prompt": "Summarize the key SLA terms",
        "namespace": "default",
-       "bypass_cache": false
+       "filename": "policy.pdf"
      }
      ```

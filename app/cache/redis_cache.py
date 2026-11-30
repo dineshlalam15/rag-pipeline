@@ -64,9 +64,21 @@ class RedisCacheLayer:
     def _version_key(self, namespace: str) -> str:
         return f"rag:version:{namespace}"
 
-    def _query_key(self, query: str, namespace: str) -> str:
+    def _query_key(
+        self,
+        query: str,
+        namespace: str,
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> str:
         version = self.get_corpus_version(namespace)
-        return f"rag:query:{namespace}:v{version}:{self._hash_text(query)}"
+        base = f"rag:query:{namespace}:v{version}:{self._hash_text(query)}"
+        if source or document_id:
+            scope = hashlib.sha256(
+                f"source={source or ''}|document_id={document_id or ''}".encode("utf-8")
+            ).hexdigest()[:16]
+            return f"{base}:f={scope}"
+        return base
 
     def _embedding_key(self, text: str, model: str) -> str:
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -112,9 +124,15 @@ class RedisCacheLayer:
                     return "1"
         return str(self._memory.incr(key))
 
-    def delete_query_response(self, query: str, namespace: str) -> None:
+    def delete_query_response(
+        self,
+        query: str,
+        namespace: str,
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> None:
         """Evict a cached query response for the current namespace version."""
-        key = self._query_key(query, namespace)
+        key = self._query_key(query, namespace, source=source, document_id=document_id)
         if self._client is not None:
             try:
                 self._client.delete(key)
@@ -125,17 +143,32 @@ class RedisCacheLayer:
                     return
         self._memory.delete(key)
 
-    def get_query_response(self, query: str, namespace: str) -> dict[str, Any] | None:
+    def get_query_response(
+        self,
+        query: str,
+        namespace: str,
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Fetch cached query answer payload if present."""
-        raw = self._get_raw(self._query_key(query, namespace))
+        raw = self._get_raw(
+            self._query_key(query, namespace, source=source, document_id=document_id)
+        )
         if raw is None:
             return None
         return json.loads(raw)
 
-    def set_query_response(self, query: str, namespace: str, payload: dict[str, Any]) -> None:
+    def set_query_response(
+        self,
+        query: str,
+        namespace: str,
+        payload: dict[str, Any],
+        source: str | None = None,
+        document_id: str | None = None,
+    ) -> None:
         """Store query answer payload in Redis Query Cache."""
         self._set_raw(
-            self._query_key(query, namespace),
+            self._query_key(query, namespace, source=source, document_id=document_id),
             self.query_ttl_seconds,
             json.dumps(payload),
         )

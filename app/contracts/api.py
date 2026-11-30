@@ -42,6 +42,11 @@ class QueryRequest(BaseModel):
         validation_alias=AliasChoices("query", "prompt"),
     )
     namespace: str | None = None
+    source: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source", "filename"),
+    )
+    document_id: str | None = None
     top_k: int | None = Field(default=None, ge=1, le=100)
     bypass_cache: bool = False
     evaluate: bool = True
@@ -64,6 +69,8 @@ class QueryResponse(BaseModel):
     cache_hit: bool
     queries_used: list[str]
     route_used: str = "semantic"
+    source: str | None = None
+    document_id: str | None = None
     sql_queries: list[str] = Field(default_factory=list)
     evaluation: EvaluationReport | None = None
 

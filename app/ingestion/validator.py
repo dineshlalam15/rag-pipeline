@@ -58,8 +58,8 @@ def validate_file_metadata(
     allowed_extensions: set[str],
     content_type: str | None = None,
 ) -> str:
-    """Validate uploaded filename extension, content-type, and size limits.
-
+    """
+    Validate uploaded filename extension, content-type, and size limits.
     Returns the normalized lowercase file extension without a leading dot.
     """
     if not filename or not filename.strip():
