@@ -1,56 +1,183 @@
-# RAG Pipeline (LangGraph + Hybrid RAG + Tabular SQL)
+# RAG Pipeline — Hybrid LangGraph Document & Tabular Q&A
 
-Standalone local **FastAPI** Retrieval-Augmented Generation (RAG) backend built around two **LangGraph** `StateGraph` workflows:
+A modular **FastAPI** Retrieval-Augmented Generation (RAG) backend built with **LangGraph** that combines hybrid vector search across unstructured documents (`.pdf`, `.docx`, `.xml`, `.md`, `.txt`) with read-only SQLite Text-to-SQL over spreadsheets (`.csv`, `.xlsx`).
 
-1. **`IngestionWorkflow`** — Validates mixed multi-file uploads (`pdf`, `docx`, `xml`, `md`, `txt`, `csv`, `xlsx`) and fans out parallel per-file branches via `Send`: unstructured documents chunk via `RecursiveCharacterTextSplitter` / `MarkdownTextSplitter` into **Pinecone**, while spreadsheets load into temporary per-namespace **SQLite** tables alongside compact `tabular_schema` summary cards in Pinecone.
-2. **`QueryWorkflow`** — Checks **Query Cache (1 hr)** first, routes questions dynamically via `Command` across **Pinecone Hybrid Search** (`MultiQueryRetriever` → parallel dense + sparse queries → local `sentence-transformers` `CrossEncoderReranker`), **SQLite Text-to-SQL** (strict read-only `SELECT`/`WITH` with bounded `fix_sql` error recovery), or **both subgraphs in parallel**, synthesizes cited `[1]` + `[SQL-1]` answers, and gates caching with **LLM-as-a-Judge**.
+> **Privacy & Data Boundary:** Uploaded files (`./data/uploads`), SQLite databases (`./data/sqlite`), local security checks (Layers 1–3), and `CrossEncoder` reranking run locally on your machine; only text chunks, table schema summaries, and queries are sent to your configured **OpenAI** or **Google Gemini** API and **Pinecone** vector index.
 
 ---
 
-## Architecture Flow
+## Tech Stack & Pipeline Overview
 
-### 1. Mixed-Format Ingestion (`IngestionWorkflow`)
+* **API Interface:** FastAPI + Uvicorn (REST endpoints + Swagger UI at `/docs`, Postman/`curl` ready)
+* **Orchestration & Chunking:** LangGraph (`IngestionWorkflow` & `QueryWorkflow`) + LangChain text splitters (`MarkdownTextSplitter`, `RecursiveCharacterTextSplitter`)
+* **LLM Runner:** OpenAI API (`gpt-4o-mini`) **or** Google Gemini via OpenAI-compatible endpoint (`gemini-3.5-flash`)
+* **Embedding Model:** OpenAI `text-embedding-3-small` **or** Google `gemini-embedding-001` (`1536` MRL dimensions) + local stateless `blake2b` sparse token hashing
+* **Vector Database & SQL Store:** Pinecone Hybrid Index (`dotproduct`, dense + sparse) + per-namespace SQLite (`./data/sqlite/<namespace>.db`)
+* **Local Reranker:** `sentence-transformers` CrossEncoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`, with automatic lexical fallback)
+* **Caching, Guardrails & Prompts:** Redis (or built-in `memory://` TTL fallback) for 1h Query + 24h Embedding cache, PyYAML + Jinja2 templates (`prompts/*.yaml`), LLM-as-a-Judge cache gate, and 4-layer upload guardrails
 
-```mermaid
-flowchart TD
-    Upload["POST /api/v1/upload or /api/v1/ask"] --> Validate["File Validator + Security Guardrails (Malware, Encryption, Macros, Moderation)"]
-    Validate --> LocalStore["Save to ./data/uploads"]
-    LocalStore --> Dispatch{"LangGraph Send per file"}
-
-    Dispatch -->|"pdf, docx, xml, md, txt"| TextParse["Unstructured Parser (pypdf, zipfile/ET, XML)"]
-    TextParse --> Chunk["RecursiveCharacterTextSplitter / MarkdownTextSplitter"]
-    Chunk --> EmbedText["OpenAI Dense (24h Embed Cache) + Sparse blake2b"]
-    EmbedText --> Pinecone["Pinecone Hybrid Index"]
-
-    Dispatch -->|"csv, xlsx"| TabularParse["Tabular Parser (csv, openpyxl multi-sheet, types)"]
-    TabularParse --> SQLite["Per-Namespace SQLite (./data/sqlite/<ns>.db)"]
-    SQLite --> SchemaCards["Build tabular_schema Summary Cards"]
-    SchemaCards --> EmbedSchema["OpenAI Dense + Sparse"]
-    EmbedSchema --> Pinecone
-
-    Pinecone --> Finalize["finalize_batch: Bump Corpus Version"]
-```
-
-### 2. Query Routing, Parallel Retrieval & Judge Gate (`QueryWorkflow`)
+### Pipeline Flow (`IngestionWorkflow` & `QueryWorkflow`)
 
 ```mermaid
 flowchart TD
-    Query["POST /api/v1/query or /api/v1/ask"] --> QCache{"check_query_cache (1 hr TTL)"}
-    QCache -->|"Hit"| ReturnHit["Return Cached Answer"]
-    QCache -->|"Miss (LangGraph Command)"| Router{"route_query (Skip LLM if no SQLite tables)"}
-
-    Router -->|"semantic"| SemanticSub["semantic_rag Subgraph: multi_query -> Send(hybrid_search + metadata filter) -> CrossEncoder"]
-    Router -->|"tabular"| SQLSub["tabular_sql Subgraph: generate_sql -> query_readonly <-> fix_sql (scoped by source/doc)"]
-    Router -->|"hybrid (parallel)"| Both["Run semantic_rag & tabular_sql in Parallel"]
-
-    SemanticSub --> Synth["synthesize_answer ([1] chunks + [SQL-1] SQL rows)"]
-    SQLSub --> Synth
-    Both --> Synth
-
-    Synth --> Judge{"judge_and_cache (RAGAS Faithfulness & Relevancy)"}
-    Judge -->|"Both >= 0.75"| SaveCache["Save to Query Cache & Return"]
-    Judge -->|"Below 0.75"| SkipCache["Skip Cache, Log & Return"]
+    Upload["POST /api/v1/upload, /ask, or CLI"] --> Guard["Validator + 4-Layer Guardrails"]
+    Guard --> Store["Save locally to ./data/uploads"]
+    Store --> FanOut{"LangGraph Send per file"}
+    FanOut -->|"pdf, docx, xml, md, txt"| Unstruct["parser.py -> chunker.py"]
+    FanOut -->|"csv, xlsx"| Tabular["tabular_parser.py -> SQLite -> 1 schema card/table"]
+    Unstruct --> Embed["Dense (OpenAI/Gemini + 24h Cache) + Sparse blake2b"]
+    Tabular --> Embed
+    Embed --> Pinecone["Pinecone Hybrid Index"] --> Bump["Bump Redis Corpus Version"]
 ```
+
+```mermaid
+flowchart TD
+    Q["POST /api/v1/query or /ask"] --> Cache{"Query Cache (1 hr TTL)"}
+    Cache -->|"Hit"| Out["Return Cached Answer"]
+    Cache -->|"Miss"| Route{"route_query (semantic / tabular / hybrid)"}
+    Route -->|"semantic"| Sem["Multi-Query -> Pinecone Hybrid -> CrossEncoder"]
+    Route -->|"tabular"| Sql["generate_sql -> SQLite read-only <-> fix_sql"]
+    Route -->|"hybrid"| Parallel["Run Semantic & SQL in Parallel"]
+    Sem & Sql & Parallel --> Synth["Synthesize Answer with [1] & [SQL-1] Citations"]
+    Synth --> Judge{"LLM-as-a-Judge (>= 0.75)"}
+    Judge -->|"Pass"| Save["Cache in Redis & Return"]
+    Judge -->|"Fail"| ReturnNoCache["Return Without Caching"]
+```
+
+### Upload Security Guardrails (`app/ingestion/guardrails.py`)
+
+Every upload passes a 4-layer check **before** touching disk, SQLite, or Pinecone (`400 Bad Request` on violation; skipped during `/query`):
+1. **Binary & Signature Checks (local):** Blocks spoofed executables (`MZ`, `ELF`, Mach-O, `#!`), null bytes in text/CSV/XML, XML `DOCTYPE`/`ENTITY` (XXE), and validates `%PDF-` / OpenXML ZIP signatures.
+2. **Malware Scan (local):** Invokes ClamAV (`clamdscan`/`clamscan`) if installed (`REQUIRE_CLAMAV=true` fails closed).
+3. **Encryption, Macros & Exploits (local):** Rejects encrypted PDFs/Office docs, VBA macros/ActiveX, ZIP bombs, active PDF actions (`/JavaScript`, `/OpenAction`, `/Launch`, `/EmbeddedFile`), and CSV DDE formulas.
+4. **Content & Visual Moderation:** Checks offline illegal-term patterns, then calls OpenAI `omni-moderation-latest` on text (up to 24k chars) and embedded images (`MAX_IMAGES_PER_DOCUMENT=20`). When using Gemini without `OPENAI_API_KEY`, local Layers 1–3 and illegal-term patterns stay active while remote moderation is skipped unless `MODERATION_FAIL_CLOSED=true`.
+
+---
+
+## Prerequisites & Hardware Specs
+
+* **OS:** macOS, Linux, or Windows (WSL2)
+* **Software:** Python **3.11+**, a **Pinecone** account (`dotproduct` index, `1536` dimensions), and an **OpenAI** or **Google AI Studio (Gemini)** API key
+* **Optional Services:** Redis (`redis://localhost:6379/0`) — not required locally thanks to built-in `REDIS_URL=memory://`; ClamAV (`clamscan`) if enabling strict host AV checks
+* **Hardware (for FastAPI + PyTorch `sentence-transformers` reranker):**
+  * **Minimum:** **4 GB RAM**, dual-core CPU *(use `RERANKER_PROVIDER=lexical` on <4 GB machines)*
+  * **Recommended:** **8 GB+ RAM** (optional CUDA or Apple MPS GPU via `RERANKER_DEVICE` for faster batch CrossEncoder scoring)
+
+---
+
+## Installation & Environment Setup
+
+### 1. Clone and create a virtual environment
+
+```bash
+git clone https://github.com/dineshlalam15/rag-pipeline.git
+cd rag-pipeline
+python3 -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### 2. Configure `.env` and Pinecone
+
+```bash
+cp .env.example .env
+```
+
+In the Pinecone console, create an index (default: `rag-hybrid-index`) with **`metric="dotproduct"`** and **`dimension=1536`**, then update `.env` for **either OpenAI or Gemini**:
+
+```env
+PINECONE_API_KEY=your_pinecone_key
+PINECONE_INDEX_NAME=rag-hybrid-index
+REDIS_URL=memory://
+
+# Option A: OpenAI
+OPENAI_API_KEY=sk-...
+LLM_MODEL=gpt-4o-mini
+EMBEDDING_MODEL=text-embedding-3-small
+
+# Option B: Google Gemini (leave OPENAI_API_KEY empty)
+# GEMINI_API_KEY=AQ....
+# LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+# LLM_MODEL=gemini-3.5-flash
+# EMBEDDING_MODEL=gemini-embedding-001
+# EMBEDDING_DIMENSIONS=1536
+```
+
+---
+
+## Model Setup
+
+LLM inference (`gpt-4o-mini` / `gemini-3.5-flash`) and dense embeddings (`text-embedding-3-small` / `gemini-embedding-001`) run via API, so only the local Hugging Face CrossEncoder weights need to be cached beforehand so the first query doesn't stall downloading them:
+
+```bash
+.venv/bin/python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
+```
+
+*(If working offline without Hugging Face access, set `RERANKER_PROVIDER=lexical` in `.env`.)*
+
+---
+
+## Usage
+
+### Step 1: Ingest your documents
+
+Supported formats: **`.pdf`**, **`.docx`**, **`.xml`**, **`.md`**, **`.txt`**, **`.csv`**, and **`.xlsx`**. API uploads are persisted locally under `./data/uploads/<namespace>/<document_id>/`.
+
+* **Via CLI (single local file):**
+  ```bash
+  python -m app.ingestion.worker ./sample.pdf default
+  python -m app.ingestion.worker ./sales.xlsx finance
+  ```
+* **Via HTTP Upload (`POST /api/v1/upload` or mixed `POST /api/v1/ask`):**
+  ```bash
+  curl -X POST http://127.0.0.1:8000/api/v1/upload \
+    -F "files=@policy.pdf" \
+    -F "files=@revenue.xlsx" \
+    -F "namespace=finance" \
+    -F "sync=true"
+  ```
+
+### Step 2: Run the server and query
+
+```bash
+uvicorn app.main:app --reload --port 8000
+```
+
+Open interactive Swagger UI at `http://127.0.0.1:8000/docs`, or query via `curl`/Postman:
+
+* **Health check:** `GET http://127.0.0.1:8000/health`
+* **Single-step Upload + Ask (`POST /api/v1/ask`):**
+  ```bash
+  curl -X POST http://127.0.0.1:8000/api/v1/ask \
+    -F "files=@policy.pdf" \
+    -F "files=@revenue.xlsx" \
+    -F "namespace=finance" \
+    -F "prompt=Compare total Q4 revenue in revenue.xlsx against the target cap in policy.pdf"
+  ```
+* **Query existing index (`POST /api/v1/query`) — supports `namespace`, `filename`/`source`, and `document_id` scoping:**
+  ```json
+  {
+    "prompt": "Summarize the key SLA terms",
+    "namespace": "default",
+    "filename": "policy.pdf",
+    "bypass_cache": false,
+    "evaluate": true
+  }
+  ```
+
+---
+
+## Configuration & Tuning
+
+Adjust runtime settings in **`.env`** (parsed via [settings.py](app/settings.py)) and prompt behavior in **`prompts/*.yaml`**:
+
+* **`CHUNK_SIZE` / `CHUNK_OVERLAP`:** Characters per text chunk and overlap (defaults: `800` / `120`, read by `chunker.py`)
+* **`PINECONE_TOP_K` / `RERANK_TOP_M`:** Candidate vectors fetched per expanded query vs. top passages passed after CrossEncoder reranking (defaults: `20` / `5`)
+* **`MULTI_QUERY_COUNT`:** Number of search variations generated per query (default: `3`)
+* **`LLM_MODEL`, `LLM_BASE_URL`, `LLM_TEMPERATURE`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`:** Active chat/embedding provider, endpoint, and vector width
+* **`EVAL_CACHE_MIN_SCORE`:** Minimum Judge faithfulness & relevancy score required to cache responses (default: `0.75`)
+* **`RERANKER_PROVIDER` / `RERANKER_DEVICE`:** Switch between `sentence-transformers` and `lexical`, or pin `cpu`/`mps`/`cuda`
+* **`prompts/*.yaml`:** Edit `query_router.yaml`, `multi_query.yaml`, `sql_generate.yaml`, `sql_fix.yaml`, `rag_answer.yaml`, or `judge.yaml` directly without touching Python code
 
 ---
 
@@ -59,138 +186,42 @@ flowchart TD
 ```text
 rag-pipeline/
 ├── app/
-│   ├── main.py                        # FastAPI entrypoint, lifespan, JSON request latency middleware
-│   ├── settings.py                      # Typed Pydantic settings (.env)
-│   ├── container.py                   # ServiceContainer wiring cache, stores, guardrails, workflows, judge
-│   ├── logging_utils.py               # Structured JSON stdout & rotating file logger
-│   ├── prompts.py                     # YAML + Jinja2 prompt registry (prompts/*.yaml)
-│   ├── contracts/                     # Centralized Pydantic schemas (api, ingestion, retrieval, eval, prompts)
-│   ├── api/
-│   │   ├── routes_upload.py           # POST /api/v1/upload (sync or background mixed-file batch)
-│   │   └── routes_query.py            # POST /api/v1/query & POST /api/v1/ask
-│   ├── ingestion/
-│   │   ├── validator.py               # Size, extension & MIME checks + text/tabular router
-│   │   ├── guardrails.py              # Pre-parsing malware, encryption, macro, ZIP-bomb & moderation checks
-│   │   ├── storage.py                 # Safe local disk storage (./data/uploads)
-│   │   ├── parser.py                  # Unstructured parsers (.pdf, .docx, .xml, .md, .txt)
-│   │   ├── tabular_parser.py          # Tabular parsers (.csv, multi-sheet .xlsx) + type inference
-│   │   ├── sqlite_store.py            # Per-namespace SQLite tables, schema cards & read-only SQL
-│   │   ├── chunker.py                 # RecursiveCharacterTextSplitter & MarkdownTextSplitter
-│   │   ├── embedder.py                # OpenAI dense embeddings (24h cache) + blake2b sparse vectors
-│   │   ├── graph.py                   # LangGraph IngestionWorkflow (Send fan-out + RetryPolicy)
-│   │   └── worker.py                  # Single-file & CLI entrypoint delegating to IngestionWorkflow
-│   ├── retrieval/
-│   │   ├── graph.py                   # LangGraph QueryWorkflow (Command, RetryPolicy, parallel subgraphs)
-│   │   ├── pipeline.py                # RAGPipeline facade over QueryWorkflow
-│   │   ├── multi_query.py             # LLM query expansion
-│   │   ├── vector_store.py            # Pinecone hybrid dense+sparse upsert & query
-│   │   └── reranker.py                # Local sentence-transformers CrossEncoder (+ lexical fallback)
-│   ├── generation/
-│   │   ├── prompt_assembler.py        # Grounded prompt builder combining [1] chunks & [SQL-1] rows
-│   │   └── llm_client.py              # OpenAI Chat Completions wrapper
-│   ├── cache/
-│   │   ├── in_memory_cache.py         # Local TTL fallback cache
-│   │   └── redis_cache.py             # Versioned Query Cache (1h) & Embedding Cache (24h)
-│   └── evaluation/
-│       └── judge.py                   # LLM-as-a-Judge (Faithfulness & Relevancy)
-├── tests/                             # Pytest suite (validation, parsers, SQLite, graphs, API)
-├── prompts/                           # Per-prompt YAML + Jinja2 templates
-├── .env.example
-├── requirements.txt
-└── pyproject.toml
+│   ├── main.py                      # FastAPI entrypoint, startup YAML prompt validation, latency logs
+│   ├── settings.py                  # Pydantic settings (.env, OpenAI/Gemini auto-routing)
+│   ├── container.py                 # Dependency wiring (cache, stores, guardrails, graphs, judge)
+│   ├── prompts.py                   # PyYAML + Jinja2 SandboxedEnvironment registry
+│   ├── logging_utils.py             # JSON stdout & rotating file logger
+│   ├── contracts/                   # Pydantic & LangGraph schemas (api, ingestion, retrieval, eval, prompts)
+│   ├── api/                         # /api/v1/upload, /api/v1/query, /api/v1/ask routes
+│   ├── ingestion/                   # validator, guardrails, storage, parser, tabular_parser, sqlite_store, chunker, embedder, graph, worker
+│   ├── retrieval/                   # LangGraph QueryWorkflow, pipeline, multi_query, vector_store, reranker
+│   ├── generation/                  # PromptAssembler & OpenAI/Gemini LLMClient
+│   ├── cache/                       # RedisCacheLayer + InMemoryTTLCache fallback
+│   └── evaluation/                  # LLM-as-a-Judge (Faithfulness & Relevancy)
+├── prompts/                         # Per-prompt *.yaml Jinja2 templates
+├── data/                            # Runtime local storage (gitignored)
+│   ├── uploads/<ns>/<doc_id>/       # Stored raw uploaded documents
+│   └── sqlite/<ns>.db               # Per-namespace SQLite tables from CSV/XLSX
+├── tests/                           # Pytest suite
+├── .env.example                     # Environment template
+├── requirements.txt                 # Python dependencies
+└── pyproject.toml                   # Project & pytest metadata
 ```
 
 ---
 
-## Quickstart (Local Machine)
+## Troubleshooting
 
-### 1. Create Virtual Environment & Install Dependencies
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. Configure Environment
-
-```bash
-cp .env.example .env
-# Fill in PINECONE_API_KEY and either OPENAI_API_KEY or GEMINI_API_KEY
-# For Gemini: LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/, LLM_MODEL=gemini-3.5-flash, EMBEDDING_MODEL=gemini-embedding-001, EMBEDDING_DIMENSIONS=1536
-# Use REDIS_URL=memory:// (no local Redis server required) or redis://localhost:6379/0
-# RERANKER_PROVIDER=sentence-transformers (default model: cross-encoder/ms-marco-MiniLM-L-6-v2)
-# ENABLE_UPLOAD_GUARDRAILS=true & ENABLE_CONTENT_MODERATION=true (omni-moderation-latest for text + embedded images)
-# PROMPTS_DIR=prompts (directory of per-prompt *.yaml Jinja2 templates)
-```
-
-### Upload Security Guardrails (`app/ingestion/guardrails.py`)
-
-Every upload passes through a four-layer inspection gate (`UploadGuardrails.inspect_upload()`) **before** any file is written to `./data/uploads`, loaded into SQLite, or embedded into Pinecone (returns `400 Bad Request` on violation; never runs during `/query`):
-
-1. **Layer 1 — Binary & Signature Checks (100% local):** Blocks spoofed executables (`MZ`, `ELF`, Mach-O, `#!` scripts), null bytes in text/CSV/XML, XML `DOCTYPE`/`ENTITY` (XXE), and verifies expected magic bytes (`%PDF-`, `PK\x03\x04`).
-2. **Layer 2 — Malware Scan (100% local):** Automatically runs ClamAV (`clamdscan`/`clamscan`) if installed on the host (`REQUIRE_CLAMAV=true` fails closed when absent).
-3. **Layer 3 — Encryption, Macros & Exploits (100% local):** Blocks password-protected PDFs (`/Encrypt` / `is_encrypted`), encrypted OLE2/ZIP Office files, VBA macros/ActiveX (`vbaProject.bin`, `activeX/`), ZIP bombs (entry, size, and ratio limits), active PDF actions (`/JavaScript`, `/OpenAction`, `/Launch`, `/EmbeddedFile`), and CSV DDE formula injection (`=cmd|`, `=HYPERLINK(...)`).
-4. **Layer 4 — Content & Visual Safety Moderation:** Runs offline illegal-term pattern matching first, then calls OpenAI's dedicated **`omni-moderation-latest`** classifier (`client.moderations.create` — free, non-chat endpoint) across extracted text (up to 24k chars) and embedded PDF/DOCX/XLSX images (`MAX_IMAGES_PER_DOCUMENT=20`) to catch illegal text and NSFW/nudity photos. Toggleable via `ENABLE_CONTENT_MODERATION` and `MODERATION_FAIL_CLOSED`.
-
-### 3. Run the FastAPI Server
-
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-### 4. Optional: Ingest a Single Local File via CLI
-
-```bash
-python -m app.ingestion.worker ./sample.pdf default
-python -m app.ingestion.worker ./sales.xlsx default
-```
-
-### 5. Run Tests
-
-```bash
-.venv/bin/pytest -v
-```
+* **Out of memory (OOM) or slow CPU reranking:** Set `RERANKER_PROVIDER=lexical` in `.env` to bypass PyTorch/CrossEncoder memory usage, or set `RERANKER_DEVICE=cpu`.
+* **First query hangs or fails downloading CrossEncoder:** Pre-cache `cross-encoder/ms-marco-MiniLM-L-6-v2` using the command in **Model Setup** or switch to `RERANKER_PROVIDER=lexical`.
+* **Redis connection refused locally:** Change `REDIS_URL` in `.env` to `REDIS_URL=memory://` (uses the built-in in-memory TTL cache with no Redis server needed).
+* **Port `8000` already in use:** Start Uvicorn on another port (`uvicorn app.main:app --reload --port 8001`).
+* **Pinecone query errors or bad matches:** Confirm the Pinecone index uses **`metric="dotproduct"`** and matches **`1536` dimensions** (`EMBEDDING_DIMENSIONS=1536` for Gemini). Re-ingest files if switching between OpenAI and Gemini embeddings.
+* **Gemini moderation or model errors (`404`/`503`):** Keep `MODERATION_FAIL_CLOSED=false` when using Gemini without `OPENAI_API_KEY`; use active Gemini IDs such as `gemini-3.5-flash` and `gemini-embedding-001`.
+* **Stale cached answers:** New ingestions bump the namespace corpus version automatically; to force fresh retrieval on a single call, send `"bypass_cache": true` to `/api/v1/query`.
 
 ---
 
-## API Endpoints (Postman Ready — No UI Required)
+## License
 
-| Method | Path | Body Type | Description |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/health` | — | Service health check |
-| `POST` | `/api/v1/upload` | `form-data` | Upload 1 or multiple mixed files (`file` or `files`); set `sync=true` to return `parser_flow`, `tables_loaded`, `rows_loaded`, and `chunks_upserted` immediately |
-| `POST` | `/api/v1/query` | `raw JSON` | Send `{"prompt": "..."}` (or `{"query": "..."}`), optionally scoped by `namespace`, `source`/`filename`, or `document_id`; checks 1h Query Cache unless `bypass_cache=true`, runs `QueryWorkflow` + `LLMAsAJudge` |
-| `POST` | `/api/v1/ask` | `form-data` | Single-step route: attach mixed `files` (e.g., `.pdf` + `.xlsx`) + `prompt` (with optional `namespace`, `source`/`filename`, `document_id`), ingests synchronously via `IngestionWorkflow`, and answers via `QueryWorkflow` |
-
-### Testing Mixed PDF + Excel & Single-File Filtering in Postman
-
-1. **Combined Mixed Upload + Question (`POST http://127.0.0.1:8000/api/v1/ask`)**
-   - Body → **form-data**:
-     - `files` (Type: **File**) → attach both `policy.pdf` and `revenue.xlsx`
-     - `prompt` (Type: **Text**) → `"Compare total Q4 revenue in the spreadsheet against the target cap in the PDF"`
-     - `namespace` (Type: **Text**, optional) → e.g. `finance` (defaults to `default`)
-   - Response returns `uploaded_documents` (showing `parser_flow: "text"` vs. `"tabular"` and `tables_loaded`), `route_used` (`"semantic"`, `"tabular"`, or `"hybrid"`), `sql_queries`, `citations`, and `evaluation`.
-2. **Follow-Up Query Across All Files in a Namespace (`POST http://127.0.0.1:8000/api/v1/query`)**
-   - Body → **raw → JSON**:
-     ```json
-     {
-       "prompt": "What is the total revenue by quarter?",
-       "namespace": "finance",
-       "bypass_cache": false,
-       "evaluate": true
-     }
-     ```
-3. **Single-File Filtering Inside a Shared Namespace (`POST http://127.0.0.1:8000/api/v1/query`)**
-   - Scoping parameters:
-     - **`namespace`** isolates groups of documents (defaults to `"default"`).
-     - **`source` (or alias `filename`)** scopes retrieval and SQLite tables to a filename inside a shared namespace without needing an internal UUID.
-     - **`document_id`** (returned in `/upload` and `/ask` responses) targets one exact uploaded version when duplicate filenames exist.
-   - Example querying only `policy.pdf` inside `"default"` (Cache keys isolate per file filter automatically):
-     ```json
-     {
-       "prompt": "Summarize the key SLA terms",
-       "namespace": "default",
-       "filename": "policy.pdf"
-     }
-     ```
+Intended for distribution under the **MIT License** (add a `LICENSE` file before public redistribution; no `LICENSE` file is currently present in the repository).
