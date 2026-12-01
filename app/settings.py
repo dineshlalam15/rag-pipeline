@@ -4,6 +4,8 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
 
 class Settings(BaseSettings):
     """Typed runtime configuration for the local RAG pipeline."""
@@ -42,9 +44,15 @@ class Settings(BaseSettings):
 
     # LLM & Chunking (sourced from .env)
     openai_api_key: str = ""
+    gemini_api_key: str = ""
+    gemini_key_name: str = ""
+    gemini_project_name: str = ""
+    gemini_project_number: str = ""
+    llm_base_url: str = ""
     llm_model: str = ""
     llm_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     embedding_model: str = ""
+    embedding_dimensions: int | None = Field(default=None, ge=64)
     multi_query_count: int = Field(default=3, ge=1, le=6)
     chunk_size: int = Field(default=800, ge=100)
     chunk_overlap: int = Field(default=120, ge=0)
@@ -68,6 +76,24 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def effective_llm_base_url(self) -> str:
+        """Resolve explicit LLM_BASE_URL or default to Gemini's OpenAI endpoint when using Gemini."""
+        explicit = self.llm_base_url.strip()
+        if explicit:
+            return explicit
+        if self.gemini_api_key.strip() and not self.openai_api_key.strip():
+            return GEMINI_OPENAI_BASE_URL
+        return ""
+
+    @property
+    def effective_llm_api_key(self) -> str:
+        """Select the API key matching the configured LLM/embedding provider."""
+        base_url = self.effective_llm_base_url.lower()
+        if "googleapis.com" in base_url and self.gemini_api_key.strip():
+            return self.gemini_api_key.strip()
+        return self.openai_api_key.strip() or self.gemini_api_key.strip()
 
     @property
     def allowed_extensions_set(self) -> set[str]:

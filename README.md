@@ -116,7 +116,8 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# Fill in OPENAI_API_KEY and PINECONE_API_KEY
+# Fill in PINECONE_API_KEY and either OPENAI_API_KEY or GEMINI_API_KEY
+# For Gemini: LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/, LLM_MODEL=gemini-3.5-flash, EMBEDDING_MODEL=gemini-embedding-001, EMBEDDING_DIMENSIONS=1536
 # Use REDIS_URL=memory:// (no local Redis server required) or redis://localhost:6379/0
 # RERANKER_PROVIDER=sentence-transformers (default model: cross-encoder/ms-marco-MiniLM-L-6-v2)
 # ENABLE_UPLOAD_GUARDRAILS=true & ENABLE_CONTENT_MODERATION=true (omni-moderation-latest for text + embedded images)

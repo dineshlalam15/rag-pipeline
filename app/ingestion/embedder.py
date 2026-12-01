@@ -23,16 +23,27 @@ class TextEmbedder:
         model: str | None = None,
         api_key: str | None = None,
         cache: RedisCacheLayer | None = None,
+        base_url: str | None = None,
+        dimensions: int | None = None,
         client: Any | None = None,
     ) -> None:
         settings = get_settings()
         self.model = model if model is not None else settings.embedding_model
-        resolved_key = api_key if api_key is not None else settings.openai_api_key
+        self.dimensions = (
+            dimensions if dimensions is not None else settings.embedding_dimensions
+        )
+        resolved_key = (api_key if api_key is not None else settings.effective_llm_api_key).strip()
+        resolved_base_url = (
+            base_url if base_url is not None else settings.effective_llm_base_url
+        ).strip()
         self.cache = cache
         if client is not None:
             self._client = client
         elif resolved_key:
-            self._client = OpenAI(api_key=resolved_key)
+            client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+            if resolved_base_url:
+                client_kwargs["base_url"] = resolved_base_url
+            self._client = OpenAI(**client_kwargs)
         else:
             self._client = None
 
@@ -68,11 +79,14 @@ class TextEmbedder:
     def _compute_dense_batch(self, texts: list[str]) -> list[list[float]]:
         if self._client is None:
             raise RuntimeError(
-                "OPENAI_API_KEY is not configured in .env and no custom embedding client was provided."
+                "OPENAI_API_KEY or GEMINI_API_KEY is not configured in .env and no custom embedding client was provided."
             )
         if not self.model:
             raise RuntimeError("EMBEDDING_MODEL is not configured in .env.")
-        response = self._client.embeddings.create(model=self.model, input=texts)
+        kwargs: dict[str, Any] = {"model": self.model, "input": texts}
+        if self.dimensions is not None:
+            kwargs["dimensions"] = self.dimensions
+        response = self._client.embeddings.create(**kwargs)
         ordered = sorted(response.data, key=lambda item: item.index)
         return [list(item.embedding) for item in ordered]
 

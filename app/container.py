@@ -61,7 +61,9 @@ def get_container() -> ServiceContainer:
     sqlite_store = LocalSQLiteTableStore(base_dir=settings.sqlite_storage_dir)
     embedder = TextEmbedder(
         model=settings.embedding_model,
-        api_key=settings.openai_api_key,
+        api_key=settings.effective_llm_api_key,
+        base_url=settings.effective_llm_base_url,
+        dimensions=settings.embedding_dimensions,
         cache=cache,
     )
     vector_store = PineconeHybridStore(
@@ -71,8 +73,9 @@ def get_container() -> ServiceContainer:
     )
     llm_client = LLMClient(
         model=settings.llm_model,
-        api_key=settings.openai_api_key,
+        api_key=settings.effective_llm_api_key,
         temperature=settings.llm_temperature,
+        base_url=settings.effective_llm_base_url,
     )
     multi_query = MultiQueryRetriever(llm_client=llm_client, num_queries=settings.multi_query_count)
     reranker = CrossEncoderReranker(

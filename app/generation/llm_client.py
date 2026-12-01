@@ -15,6 +15,7 @@ class LLMClient:
         model: str | None = None,
         api_key: str | None = None,
         temperature: float | None = None,
+        base_url: str | None = None,
         client: Any | None = None,
     ) -> None:
         settings = get_settings()
@@ -22,12 +23,18 @@ class LLMClient:
         self.temperature = (
             temperature if temperature is not None else settings.llm_temperature
         )
-        resolved_key = api_key if api_key is not None else settings.openai_api_key
+        resolved_key = (api_key if api_key is not None else settings.effective_llm_api_key).strip()
+        resolved_base_url = (
+            base_url if base_url is not None else settings.effective_llm_base_url
+        ).strip()
 
         if client is not None:
             self._client = client
         elif resolved_key:
-            self._client = OpenAI(api_key=resolved_key)
+            client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+            if resolved_base_url:
+                client_kwargs["base_url"] = resolved_base_url
+            self._client = OpenAI(**client_kwargs)
         else:
             self._client = None
 
@@ -35,7 +42,7 @@ class LLMClient:
         """Generate a text response for a system + user prompt pair."""
         if self._client is None:
             raise RuntimeError(
-                "OPENAI_API_KEY is not configured in .env and no custom LLM client was provided."
+                "OPENAI_API_KEY or GEMINI_API_KEY is not configured in .env and no custom LLM client was provided."
             )
         if not self.model:
             raise RuntimeError("LLM_MODEL is not configured in .env.")
